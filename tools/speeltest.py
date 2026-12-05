@@ -210,36 +210,101 @@ def groot(spel):
 
 
 def laden(spel):
-    """titel -> level 1: een foto tijdens het laden (met ECHTEDRIVE=1 duurt dat lang genoeg) en daarna.
-    Tijdens het laden staat de IRQ uit, dus de beeldteller staat stil: hier wachten we op de klok."""
+    """titel -> level 1: hoe lang duurt het laden, klopt de laadbuffer byte voor byte, en een foto
+    tijdens en na het laden. Tijdens het laden staat de raster-IRQ uit ($d01a = 0): daaraan meten we."""
+    def irq_aan():
+        return c64run.dump_bytes(spel.mon.run(["m d01a d01a"])).get(0xD01A, 1) & 1
     spel.beelden(60)
     spel.invoer(VUUR)
     time.sleep(0.3)
     spel.invoer(NIETS)
-    time.sleep(1.5)
+    t0 = time.time()
+    while irq_aan() and time.time() - t0 < 10:
+        time.sleep(0.05)
+    t0 = time.time()
+    time.sleep(1.0)
     spel.foto("tijdens-laden")
-    a = spel.sym["frame"]
-    start = time.time()
-    vorige = None
-    while time.time() - start < 90:
-        time.sleep(1.0)
-        nu = c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a:04x}"])).get(a)
-        if vorige is not None and nu != vorige:
-            break
-        vorige = nu
-    print(f"laden klaar na ongeveer {time.time() - start + 1.8:.0f} s:", spel.lees("laadfout", "level", "levens"))
+    while not irq_aan() and time.time() - t0 < 90:
+        time.sleep(0.05)
+    print(f"laden duurde {time.time() - t0:.1f} s:", spel.lees("laadfout", "level", "levens", "geensnel"))
+    # klopt de laadbuffer byte voor byte met het bestand? (in stukken van 1 KB uit de monitor)
+    prg = (ROOT / "data" / "lumen" / "l1.prg").read_bytes()
+    begin = prg[0] | prg[1] << 8
+    d = {}
+    for a in range(begin, begin + len(prg) - 2, 1024):
+        d.update(c64run.dump_bytes(spel.mon.run([f"m {a:04x} {min(a + 1023, begin + len(prg) - 3):04x}"])))
+    fout = [(hex(begin + i), hex(b), hex(d[begin + i])) for i, b in enumerate(prg[2:])
+            if begin + i in d and d[begin + i] != b]
+    mist = sum(1 for i in range(len(prg) - 2) if begin + i not in d)
+    print(f"laadbuffer: {len(prg) - 2} bytes, {len(fout)} verschillen {fout[:8]}, {mist} niet uitgelezen")
     spel.beelden(150)
     spel.foto("na-laden")
+
+
+def alle(spel):
+    """alle acht levels achter elkaar van de schijf: na elk laden de laadbuffer vergelijken met het
+    bestand, dan het level meteen halen (vijanden stil, bijna 75 % geclaimd) en door naar het volgende"""
+    def irq_aan():
+        return c64run.dump_bytes(spel.mon.run(["m d01a d01a"])).get(0xD01A, 1) & 1
+
+    def laden(n):
+        t0 = time.time()
+        while irq_aan() and time.time() - t0 < 15:
+            time.sleep(0.05)
+        t0 = time.time()
+        while not irq_aan() and time.time() - t0 < 60:
+            time.sleep(0.05)
+        duur = time.time() - t0
+        prg = (ROOT / "data" / "lumen" / f"l{n}.prg").read_bytes()
+        begin = prg[0] | prg[1] << 8
+        d = {}
+        for a in range(begin, begin + len(prg) - 2, 1024):
+            d.update(c64run.dump_bytes(spel.mon.run([f"m {a:04x} {min(a + 1023, begin + len(prg) - 3):04x}"])))
+        fout = sum(1 for i, b in enumerate(prg[2:]) if d.get(begin + i) != b)
+        t = spel.lees("laadfout", "level", "geensnel")
+        print(f"L{n}: {duur:.1f} s, {len(prg) - 2} bytes, {fout} verschillen, {t}")
+        return fout == 0 and t["laadfout"] == 0
+
+    goed = 0
+    spel.beelden(60)
+    spel.invoer(VUUR)
+    time.sleep(0.3)
+    spel.invoer(NIETS)
+    goed += laden(1)
+    for n in range(2, AANTAL + 1):
+        spel.beelden(130)
+        spel.zet("vij_snel", 0, 0, 0, 0, 0, 0)
+        spel.zet("vij_aan", 1, 0, 0, 0, 0, 0)
+        spel.zet("vij_xlo", 230)
+        spel.zet("vij_xhi", 0)
+        spel.zet("level", n - 2)                            # na "level gehaald" wordt dit n - 1: bestand Ln
+        doel = 2574 - 20
+        spel.zet("geclaimd", doel & 0xFF, doel >> 8)
+        spel.houd(LINKS, 2 * 34)
+        spel.houd(VUUR | OP, 2 * 6)
+        spel.houd(LINKS, 2 * 8)
+        spel.houd(NEER, 2 * 8)
+        spel.houd(NIETS, 66)
+        spel.invoer(VUUR)
+        time.sleep(0.3)
+        spel.invoer(NIETS)
+        goed += laden(n)
+    print(f"{goed} van de {AANTAL} levels goed geladen")
+    spel.beelden(100)
+    spel.foto("laatste-level")
+
+
+AANTAL = 8
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--uit", default=str(ROOT / "build" / "test"))
-    ap.add_argument("--scenario", default="standaard", choices=["standaard", "overgang", "groot", "laden"])
+    ap.add_argument("--scenario", default="standaard", choices=["standaard", "overgang", "groot", "laden", "alle"])
     a = ap.parse_args()
     spel = Spel(a.uit)
     try:
-        {"standaard": standaard, "overgang": overgang, "groot": groot, "laden": laden}[a.scenario](spel)
+        {"standaard": standaard, "overgang": overgang, "groot": groot, "laden": laden, "alle": alle}[a.scenario](spel)
     finally:
         spel.stop()
 

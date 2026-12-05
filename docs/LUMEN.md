@@ -18,7 +18,8 @@ gesplitst scherm.
   **lont** je inhaalt. Die gaat branden als je tijdens het snijden 1 seconde stilstaat, en loopt vanaf
   het begin van je lijn naar je toe. Weer bewegen dooft hem.
 - 8 levels met elk een eigen beeld; daarna opnieuw, sneller. Per level meer en snellere vonken.
-- Besturing: joystick poort 2, of W A S D + SPATIE. P = pauze, RUN/STOP = terug naar de titel.
+- Besturing: joystick poort 2, de cursortoetsen (pijltjes) of W A S D, met SPATIE als vuur. P = pauze,
+  RUN/STOP = terug naar de titel.
 
 ## Scherm
 
@@ -27,9 +28,25 @@ gesplitst scherm.
 | Speelveld | multicolor bitmap, tekenrij 0–22 (184 lijnen), VIC-bank 3, bitmap `$e000` |
 | Kleuren per vakje van 4×8 | `%00` = zwart (het donker), `%01`/`%10` = twee kleuren uit het scherm-RAM, `%11` = kleur-RAM (een derde eigen kleur per vakje) |
 | Snijlijn | code `%11`; zolang de lijn door een vakje loopt is het kleur-RAM daar wit, daarna komt de beeldkleur terug uit `KLEURKOPIE` |
-| HUD | twee tekstregels (rij 23–24), tekenset `$c800` (kopie van de ROM) |
-| Split | raster-IRQ op lijn 234 → tekstmodus (`$d018 = $02`), op lijn 251 → bitmap (`$d018 = $08`) |
+| HUD | twee tekstregels (rij 23–24) in het eigen font (`$c800`), met een kleurverloop door de letters |
+| Split | raster-IRQ op lijn 234 → tekstmodus (`$d018 = $02`), dan per lijn `$d021`, op lijn 251 → bitmap (`$d018 = $08`) |
 | Sprites | 0 = speler, 1 = de kern (multicolor, 2×2 vergroot), 2–6 = vonken, 7 = de lont |
+
+### Het font
+
+`tools/lettertype.py` bevat een eigen 8×8-font (schermcodes `$00`–`$3f`): vet en hoekig, staanders van
+twee beeldpunten, afgeschuinde hoeken bij ronde letters, een doorgestreepte nul, en cursief met één trede
+(de bovenste drie rijen een punt naar rechts). Elke letter is 7 hoog; rij 0 blijft leeg.
+
+- **HUD:** het font staat *omgekeerd* in de tekenset en het kleur-RAM van rij 23–24 is zwart. De letter
+  zelf is dus de achtergrondkleur, en die zet de IRQ per rasterlijn uit een tabel (`hudkleur`): goud
+  (wit → geel → oranje → bruin) voor de bovenste regel, ijs (wit → cyaan → lichtblauw → blauw) voor de
+  onderste. De wissel valt in de linkerrand (kolom 0 is altijd leeg); op letterrij 0, de badline, is
+  niets van de letter te zien. Kost ongeveer 17 rasterlijnen per beeld.
+- **Laadmelding:** in multicolor-bitmap wordt elke letter twee cellen breed en twee hoog (elk bit een
+  bitpaar, elke rij twee lijnen); per letterrij kiest het bitpaar een van de drie celkleuren, zo krijgt
+  ook `LOADING LEVEL n` het goudverloop.
+- `python3 tools/lettertype.py` maakt `data/lumen/font.bin` en een voorbeeld `build/font-voorbeeld.png`.
 
 De oude engine liet `$d018` in beide helften gelijk; met de bitmapbit aan las de tekstmodus de tekens
 dan uit `$e800` (midden in de bitmap) en werd de HUD rommel. Hier krijgt elke helft zijn eigen waarde.
@@ -49,21 +66,23 @@ op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de t
 - **Rand:** een bezette cel met een open buur (ook schuin). Alleen daarover mag je lopen.
 - **Claimen:** lijn → `BEZET`; breedte-eerst-vulling vanuit de cel onder de kern over open cellen
   (ringbuffer van 4 KB op `$9000`); elke open cel die niet bereikt is wordt licht.
-- **Meting:** een vulling van 2244 cellen (65 %) duurt 51 beelden, ongeveer 1 seconde
-  (`vultijd` in de zeropage).
+- **Meting:** een vulling van 2200 cellen (64 %) duurt 54 beelden, ongeveer 1 seconde
+  (`vultijd` in de zeropage; voor het kleurverloop in de HUD was dat 2244 cellen in 51 beelden).
 
 ## Geheugen
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$35f8` | programma + gecomprimeerd titelbeeld + sprites (grens: `$5000`) |
+| `$0801–$3bf3` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
 | `$8100–$8fff` | het veld |
 | `$9000–$9fff` | ringbuffer van de vulling |
 | `$a000–$bcbf` | het beeld van het huidige level (onder de BASIC-ROM) |
-| `$c000–$cfff` | scherm, spritepointers, spritevormen, tekenset |
+| `$c000–$c7ff` | scherm, spritepointers, spritevormen |
+| `$c800–$c9ff` | tekenset: het eigen font, omgekeerd |
+| `$ca00–$caff` | sectorbuffer van de snellader |
 | `$e000–$ff3f` | bitmap (onder de KERNAL-ROM) |
 
 BASIC en KERNAL staan uit (`$01 = $35`); de IRQ loopt via `$fffe`, het toetsenbord wordt zelf via de
@@ -76,18 +95,39 @@ Daarom staat alleen het titelbeeld in het programma en laadt het spel bij elk le
 van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`).
 
 - `laad_schijf` (`src/schijf.asm`): muziek stil, raster-IRQ en sprites uit, `$01 = $36` (KERNAL aan, BASIC
-  blijft uit zodat `$a000` RAM blijft), `SETLFS`/`SETNAM`/`LOAD` van het apparaat waar het spel vandaan kwam
-  (`$ba`, anders 8), daarna alles terug. Lukt het niet (`laadfout` = 1), dan speel je dat level op het
-  titelbeeld.
+  blijft uit zodat `$a000` RAM blijft), dan eerst de snellader, anders `SETLFS`/`SETNAM`/`LOAD` van het
+  apparaat waar het spel vandaan kwam (`$ba`, anders 8), daarna alles terug. Lukt het niet (`laadfout` = 1),
+  dan speel je dat level op het titelbeeld.
 - Tijdens het laden blijft het vorige beeld staan (titel of het net gehaalde level) met onderin
-  `LOADING LEVEL n`. Een raster-split kan dan niet: de KERNAL houdt interrupts tijdens elke byte tegen,
-  soms een hele sector lang. Daarom is het hele scherm even multicolor-bitmap en staat de melding als
-  letters uit de tekenset in bitmaprij 23 (`melding_aan`); de HUD-regels in het scherm-RAM gaan zolang
-  opzij en komen daarna terug (`melding_uit`).
+  `LOADING LEVEL n`. Een raster-split kan dan niet (de KERNAL houdt interrupts tegen, en de snellader
+  telt cycli), dus het hele scherm is even multicolor-bitmap en de melding staat groot in bitmaprij 23–24
+  (`melding_aan`); de HUD-regels gaan zolang opzij en komen daarna terug (`melding_uit`).
 - Een beeldbestand = drie LZ-stromen achter elkaar: bitmap → `$a000`, schermkleuren → `$c000` (rij 0–22),
   kleur-RAM → `KLEURKOPIE`. `kleur_init` zet die kopie in het kleur-RAM.
-- Met echte 1541-emulatie in VICE duurt level 1 laden ongeveer 15 seconden (3–5 KB met de gewone
-  KERNAL-routines); op echte hardware is dat niet gemeten.
+
+### De snellader
+
+1. De C64 stuurt 288 bytes drivecode met `M-W` (blokken van 32) naar `$0500` in de 1541 en start die met
+   `M-E` (nog via de KERNAL). Het levelcijfer staat in de code.
+2. De drivecode zet de ATN-interrupt van VIA1 uit, meldt *bezig* (CLK laag), zoekt `Ln` in de directory en
+   leest de sectoren met de jobqueue van de DOS (buffer `$0300`, tot vijf pogingen).
+3. Per sector: *klaar* (DATA laag), een statusbyte (0 goed, `$ff` = niet gevonden of leesfout) en de 256
+   bytes. Elke byte gaat in vier keer twee bits over DATA en CLK; de C64 geeft de maat met ATN. De 1541
+   zet ATNA bij elke schrijfactie gelijk aan de ATN-stand (anders trekt hij DATA zelf laag) en antwoordt
+   uiterlijk 13 cycli na een wissel; de C64 leest pas na 20 cycli. Badlines maken de C64 alleen trager,
+   dus het scherm mag aan blijven. Na de laatste byte wacht de 1541 150 cycli voor hij weer *bezig*
+   meldt: de C64 moet het laatste bitpaar nog kunnen lezen (een badline of NMI kan dat ~80 cycli
+   uitstellen). Zonder die pauze ging 1 op de ~5000 bytes mis, telkens de laatste van een sector.
+4. De C64 schrijft altijd naar `LAADBUF` en nooit voorbij `$79ff`; na de laatste sector geeft de
+   drivecode de bus vrij en keert terug naar de DOS.
+- **Terugval:** meldt de drive zich niet binnen een seconde als bezig (geen 1541, of VICE zonder echte
+  drive-emulatie), dan laadt de KERNAL; `geensnel` onthoudt dat voor de volgende levels. Status `$ff`
+  → ook de KERNAL. Blijft de 1541 langer dan 6 s bezig, dan geeft het spel het op (`laadfout`).
+- **Interleave 12:** lezen, overdragen (~40 ms) en de volgende job duren samen iets langer dan 10
+  sectoren; met de gewone interleave 10 kostte elke sector een extra omwenteling. De levels staan daarom
+  met `interleave=12` op de diskette.
+- **Meting (VICE 3.10, echte 1541-emulatie):** 4,0–5,7 s per level (was ongeveer 15 s). Daarvan zit
+  ~2,6 s vóór de eerste sector: motor op toeren (~0,9 s), de kop naar spoor 18 voor de directory en terug.
 
 ## De beelden
 
@@ -126,13 +166,14 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `src/speler.asm` | invoer, bewegen, snijden, lont |
 | `src/vijand.asm` | kern en vonken, botsingen, sprites |
 | `src/scherm.asm` | LZ-decoder, beelden uitpakken (drie stromen), kleur-RAM, HUD |
-| `src/schijf.asm` | een levelbeeld van de diskette laden met de KERNAL |
+| `src/schijf.asm` | een levelbeeld van de diskette laden: snellader (C64- en 1541-kant) met terugval op de KERNAL; de laadmelding |
 | `src/geluid.asm` | SID-effecten en drie eigen melodietjes |
 | `src/data.asm` | teksten |
 | `tools/beelden.py` | de negen scènes (vormen, materialen, licht, hemel) en per scène welke kleurladders |
 | `tools/render3d.py` | kleine raymarcher in numpy: afstandsvelden, schaduw, AO, wolken, water, mist |
 | `tools/c64omzet.py` | RGB → multicolor-bitmap: kleurladders, gladstrijken, banden met raster op de overgang, randen |
-| `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 8 sprites → `data/lumen/` |
+| `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 8 sprites en het font → `data/lumen/` |
+| `tools/lettertype.py` | het eigen font (64 tekens) en een voorbeeldplaatje met de kleurverlopen |
 | `tools/speeltest.py` | start de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
 
 ## Bouwen en testen
@@ -144,13 +185,26 @@ python3 tools/speeltest.py                        # titel, snijden, claimen, lon
 python3 tools/speeltest.py --scenario overgang    # level gehaald, level 2 van schijf, game over, titel
 python3 tools/speeltest.py --scenario groot       # meet een grote vulling
 ECHTEDRIVE=1 python3 tools/speeltest.py           # met echte 1541-emulatie in plaats van de snelle drive
-ECHTEDRIVE=1 python3 tools/speeltest.py --scenario laden   # foto tijdens het laden van level 1
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario laden   # laadtijd level 1, laadbuffer byte voor byte
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario alle    # alle acht levels achter elkaar laden en vergelijken
 ```
 
 Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeelden niet).
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (5 dec 2026, VICE 3.10)
+
+Snellader, eigen font, pijltjestoetsen:
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten.
+- Echte 1541-emulatie, scenario `alle`: L1–L8 elk byte voor byte gelijk aan het bestand, 4,0–5,7 s per
+  level, `geensnel` 0 (dus de snellader). Scenario `laden` drie keer achter elkaar zonder fouten.
+- Virtuele drive (geen drivecode): terugval op de KERNAL, `geensnel` 1, laadbuffer klopt.
+- Standaard-, overgangs- en vulscenario: HUD in het nieuwe font met goud- en ijsverloop, berichten
+  (`LEVEL CLEAR!`, `GAME OVER`) en de titelregels; `LOADING LEVEL 1` groot met goudverloop.
+- Toetsenbord: `lees_invoer` in een kleine 6502-interpreter met een nagebootste toetsenmatrix: cursor
+  omlaag/rechts, met linker- of rechter-SHIFT omhoog/links, samen met SPATIE, en W A S D: alles goed.
+  VICE zet de pc-pijltjes om in rechter-SHIFT + CRSR (`gtk3_sym.vkm`).
 
 Beelden opnieuw geschilderd (schilder_omzetten) en laadmelding:
 
@@ -177,11 +231,13 @@ Eerder:
 
 ## Nog niet gedaan
 
-- Toetsenbordbediening (W A S D, P, RUN/STOP) is volgens de matrix geschreven, maar niet in VICE
-  getest: de testdriver stuurt alleen de testbyte.
-- Niet op echte hardware of NTSC getest.
-- Laden gaat met de gewone KERNAL-routines: op een echte 1541 traag (in VICE ongeveer 15 seconden per
-  level). Een eigen snellader zou dat oplossen.
+- Het toetsenbord is in een nagebootste matrix getest, niet met echte toetsaanslagen in VICE (de
+  testdriver stuurt alleen de testbyte). Pijltje omhoog + rechts tegelijk leest als omhoog + links: de
+  C64 heeft maar één SHIFT voor beide cursortoetsen.
+- Niet op echte hardware of NTSC getest; de snellader niet op een echte 1541 of op een 1571/SD2IEC
+  (die laatste vallen terug op de KERNAL, mits ze zich niet als bezig melden).
+- Laden kan nog ~1 s sneller zonder de directory: spoor en sector van L1..L8 na het bouwen in het
+  programma zetten.
 - Waar de snijlijn door een vakje loopt, worden al onthulde beeldpunten met code `%11` in dat vakje even
   wit, tot de lijn gesloten of gewist is. De omzetter kiest het kleur-RAM nu zo dat dit minder opvalt
   (gemeten over de acht levels 1–18 % minder), maar weg is het niet.

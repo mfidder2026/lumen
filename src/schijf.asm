@@ -1,20 +1,43 @@
-// src/schijf.asm — een levelbeeld van de schijf laden met de KERNAL
+// src/schijf.asm — een levelbeeld van de schijf laden: met de eigen snellader, anders met de KERNAL
 //
 // Het spel draait zonder KERNAL ($01 = $35) en met een eigen raster-IRQ. Voor het laden gaat de IRQ uit
 // (de KERNAL-ROM zou anders zijn eigen vector op $fffe gebruiken) en de KERNAL even aan. BASIC blijft uit,
 // dus KUNST op $a000 blijft gewoon RAM. Daarna alles weer zoals het was.
 //
+// Snellader: met de KERNAL gaat een stukje code naar het geheugen van de 1541 (M-W) en wordt gestart
+// (M-E). Die code zoekt het bestand in de directory, leest de sectoren met de jobqueue van de DOS en
+// stuurt ze twee bits tegelijk over CLK en DATA; de C64 geeft de maat aan met ATN. Omdat de 1541
+// op elke ATN-wissel binnen 13 cycli antwoordt en de C64 pas 20 cycli later kijkt, maken badlines niets
+// uit (die maken de C64 alleen trager). Draait er geen drivecode (geen 1541, of de virtuele drive van
+// een emulator), dan laadt de KERNAL zoals vroeger; dat onthoudt het spel voor de volgende levels.
+//
 // Het beeld blijft aan: het vorige beeld blijft staan en onderin staat "LOADING LEVEL n". Zonder
 // IRQ kan er geen splitsing bitmap/tekst zijn (de KERNAL houdt interrupts tijdens elke byte tegen), dus
-// het hele scherm is even bitmap en de melding staat als letters in bitmaprij 23 (de tekstregels van de
+// het hele scherm is even bitmap en de melding staat groot in bitmaprij 23-24 (de tekstregels van de
 // HUD gaan zolang opzij). Sprites gaan uit: geen extra DMA tijdens het seriële laden.
 
 .const SETMSG = $ff90
 .const SETLFS = $ffba
 .const SETNAM = $ffbd
 .const LOAD   = $ffd5
+.const LISTEN = $ffb1
+.const SECOND = $ff93
+.const CIOUT  = $ffa8
+.const UNLSN  = $ffae
+.label ST     = $90                        // KERNAL-status: bit 7 = apparaat niet aanwezig
 
-// A = level 1..8: bestand "L1".."L8" naar LAADBUF (het adres staat in het bestand). C = 1: mislukt.
+// snellader: de code in de 1541 staat op $0500 (zie onderaan)
+.const DRIVECODE = $0500
+.const D_BEZIG = %00001000                 // CLK laag
+.const D_KLAAR = %00000010                 // DATA laag
+.function paar(p) {                        // twee bits -> $1800 (een 0-bit = lijn laag trekken)
+        .var v = 0
+        .if ((p & 2) == 0) .eval v = v | %00000010
+        .if ((p & 1) == 0) .eval v = v | %00001000
+        .return v
+}
+
+// A = level 1..8: bestand "L1".."L8" naar LAADBUF. C = 1: mislukt.
 laad_schijf: {
         clc
         adc #$30                           // PETSCII '1'..'8'
@@ -37,14 +60,19 @@ laad_schijf: {
         jsr melding_aan
         lda #$36                           // KERNAL + I/O aan, BASIC uit
         sta $01
-        lda #0
-        jsr SETMSG                         // geen meldingen op het (oude) tekstscherm
-        lda #1
         ldx $ba                            // het apparaat waarvan het spel kwam
         cpx #8
         bcs apparaat
         ldx #8
 apparaat:
+        stx drive
+        jsr snel_laden                     // A = 0 gelukt, 1 mislukt, 2 probeer de KERNAL
+        cmp #2
+        bne klaar
+        lda #0
+        jsr SETMSG                         // geen meldingen op het (oude) tekstscherm
+        lda #1
+        ldx drive
         ldy #1                             // laden naar het adres in het bestand
         jsr SETLFS
         lda #2
@@ -55,7 +83,7 @@ apparaat:
         jsr LOAD
         lda #0
         rol                                // C -> bit 0
-        sta laadfout
+klaar:  sta laadfout
         sei
         lda #$35
         sta $01
@@ -75,22 +103,467 @@ apparaat:
         lda laadfout
         lsr                                // bit 0 -> C
         rts
+}
 naam:   .byte $4c, $31                     // "L1" in PETSCII
+drive:  .byte 8
+
+// ---- snellader: C64-kant ----------------------------------------------------------------------
+.const ATN_AAN = %00001000                 // $dd00: ATN laag; VIC-bank 3 (bit 0-1 = 0); CLK/DATA los
+.const ATN_UIT = %00000000
+.const BUS_BEZIG = $80                     // ($dd00 & $c0): CLK laag, DATA hoog = de 1541 leest
+.const BUS_KLAAR = $40                     // CLK hoog, DATA laag = er staat een sector klaar
+
+// Uit: A = 0 gelukt, 1 mislukt (niet nog eens met de KERNAL proberen), 2 laat de KERNAL het doen.
+// Verwacht $01 = $36 en laat het zo achter.
+snel_laden: {
+        lda geensnel
+        beq proberen
+        lda #2
+        rts
+proberen:
+        lda naam + 1                       // het levelcijfer in de drivecode
+        sta drivecode + [d_naam + 1 - DRIVECODE]
+        jsr drive_upload
+        bcc gestart
+        lda #2                             // geen apparaat: de KERNAL zal het ook niet vinden
+        rts
+gestart:
+        sei
+        lda #$35                           // de KERNAL is nu niet meer nodig
+        sta $01
+        lda $dd00
+        sta ddbewaar
+        lda #ATN_UIT
+        sta $dd00
+        lda #BUS_BEZIG                     // draait de drivecode? die meldt zich meteen als bezig
+        ldx #1
+        jsr wacht_bus
+        bcc welsnel
+        inc geensnel                       // geen 1541: voortaan meteen de KERNAL
+        lda #2
+        jmp terug
+welsnel:
+        lda #<LAADBUF                      // het laadadres in het bestand slaan we over: altijd LAADBUF
+        sta zp_dst
+        lda #>LAADBUF
+        sta zp_dst + 1
+        lda #4                             // in de eerste sector staan de data vanaf byte 4
+        sta eerste
+        lda #0
+        sta overloop
+sector: lda #BUS_KLAAR
+        ldx #6                             // ruim: motor, zoeken, leesfouten opnieuw proberen
+        jsr wacht_bus
+        bcc gereed
+        lda #1                             // de 1541 bleef bezig: niet ook nog de KERNAL erop loslaten
+        jmp terug
+gereed: jsr ontvang                        // status: 0 = goed, $ff = bestand niet gevonden of leesfout
+        cmp #0
+        beq goed
+        lda #2                             // de drivecode is al gestopt: de KERNAL mag het proberen
+        jmp terug
+goed:   ldy #0
+blok:   jsr ontvang
+        sta SEKTORBUF, y
+        iny
+        bne blok
+        // bytes eerste..einde naar (zp_dst); einde = 255, of byte 1 in de laatste sector
+        ldx eerste
+        lda #2
+        sta eerste
+        lda #$ff
+        ldy SEKTORBUF
+        bne vol
+        lda SEKTORBUF + 1
+vol:    sta einde
+        cpx einde
+        beq kopieer
+        bcs volgende                       // niets in dit blok
+kopieer:
+        lda zp_dst + 1                     // nooit voorbij de laadbuffer schrijven
+        cmp #[>KLEURKOPIE] - 1
+        bcc past
+        inc overloop
+        jmp volgende
+past:   ldy #0
+kopie:  lda SEKTORBUF, x
+        sta (zp_dst), y
+        iny
+        cpx einde
+        beq gekopieerd
+        inx
+        bne kopie
+gekopieerd:
+        tya
+        clc
+        adc zp_dst
+        sta zp_dst
+        bcc volgende
+        inc zp_dst + 1
+volgende:
+        lda SEKTORBUF                      // spoor van de volgende sector; 0 = dit was de laatste
+        bne sector
+        lda overloop
+        beq terug                          // A = 0: gelukt
+        lda #1
+terug:  ldx ddbewaar
+        stx $dd00
+        ldx #$36
+        stx $01
+        rts
+}
+eerste:   .byte 0
+einde:    .byte 0
+overloop: .byte 0
+ddbewaar: .byte 0
+
+// A = busstand ($dd00 & $c0) om op te wachten, X = maximaal aantal seconden. C = 1: niet gezien.
+wacht_bus: {
+        sta tmp
+        stx tmp3
+        ldx #0
+        ldy #0
+lus:    lda $dd00                          // 16 cycli per ronde: 65536 rondes is ongeveer 1 s
+        and #$c0
+        cmp tmp
+        beq gezien
+        dex
+        bne lus
+        dey
+        bne lus
+        dec tmp3
+        bne lus
+        sec
+        rts
+gezien: clc
+        rts
 }
 
-// ---- de melding tijdens het laden --------------------------------------------------------------
-.const MELDRIJ = 23
-.const MELDKOL = [40 - [meldeind - meldtekst - 1]] / 2
-.const MELDKLEUR = $77                     // geel op beide schermnibbles (bitparen 01 en 10)
+// Eén byte van de 1541: vier keer ATN wisselen en na 20 cycli twee bits lezen (DATA = bit 7,
+// CLK = bit 6). De 1541 stuurt eerst bit 1-0, dan 3-2, 5-4, 7-6. De cycli staan erbij: niet inkorten.
+ontvang: {
+        lda #ATN_AAN                       // 2
+        sta $dd00                          // 4   wissel 1 (t = 0)
+        nop                                // 16
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 20
+        and #$c0                           // 2   (bit 3 is hier de eigen ATN-uitgang)
+        lsr                                // 2
+        lsr                                // 2
+        sta tmp2                           // 3
+        lda #ATN_UIT                       // 2
+        sta $dd00                          // 4   wissel 2 (t = 35)
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 55
+        ora tmp2                           // 3
+        lsr                                // 2
+        lsr                                // 2
+        sta tmp2                           // 3
+        lda #ATN_AAN                       // 2
+        sta $dd00                          // 4   wissel 3 (t = 71)
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 91
+        and #$c0                           // 2
+        ora tmp2                           // 3
+        lsr                                // 2
+        lsr                                // 2
+        sta tmp2                           // 3
+        lda #ATN_UIT                       // 2
+        sta $dd00                          // 4   wissel 4 (t = 109)
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 129
+        ora tmp2                           // 3
+        rts
+}
 
-// HUD-regels bewaren, kleuren voor rij 23-24 zetten, letters van de tekenset in de bitmap
+// De drivecode in blokken van 32 bytes naar de 1541 (M-W) en starten (M-E). C = 1: geen apparaat.
+drive_upload: {
+        lda #<drivecode
+        sta zp_src
+        lda #>drivecode
+        sta zp_src + 1
+        lda #<DRIVECODE
+        sta zp_kk
+        lda #>DRIVECODE
+        sta zp_kk + 1
+        lda #floor([d_eindcode - DRIVECODE + 31] / 32)   // blokken van 32 bytes
+        sta tmp3
+blok:   jsr kanaal15
+        bcs uit
+        lda #$57                           // "M-W" adres, aantal, data
+        jsr mwme
+        lda zp_kk
+        jsr CIOUT
+        lda zp_kk + 1
+        jsr CIOUT
+        lda #32
+        jsr CIOUT
+        lda #0
+        sta tmp2
+byte:   ldy tmp2
+        lda (zp_src), y
+        jsr CIOUT
+        inc tmp2
+        lda tmp2
+        cmp #32
+        bne byte
+        jsr UNLSN
+        lda zp_src
+        clc
+        adc #32
+        sta zp_src
+        bcc src
+        inc zp_src + 1
+src:    lda zp_kk
+        clc
+        adc #32
+        sta zp_kk
+        bcc dst
+        inc zp_kk + 1
+dst:    dec tmp3
+        bne blok
+        jsr kanaal15
+        bcs uit
+        lda #$45                           // "M-E" adres
+        jsr mwme
+        lda #<DRIVECODE
+        jsr CIOUT
+        lda #>DRIVECODE
+        jsr CIOUT
+        jsr UNLSN
+        clc
+uit:    rts
+
+mwme:   pha                                // "M-" en dan A (PETSCII)
+        lda #$4d
+        jsr CIOUT
+        lda #$2d
+        jsr CIOUT
+        pla
+        jmp CIOUT
+}
+
+// LISTEN + SECOND 15 (het commandokanaal). C = 1: er antwoordt niemand.
+kanaal15: {
+        lda #0
+        sta ST
+        lda drive
+        jsr LISTEN
+        lda #$6f
+        jsr SECOND
+        lda ST
+        bmi weg
+        clc
+        rts
+weg:    jsr UNLSN
+        sec
+        rts
+}
+
+// ---- snellader: de code in de 1541 ($0500-$06ff, buffer 2 en 3) ---------------------------------
+// VIA1 $1800: bit 1 DATA uit, bit 3 CLK uit (1 = lijn laag), bit 4 ATNA, bit 7 ATN in (1 = laag).
+// Zolang ATN laag is en ATNA 0, trekt de 1541 DATA zelf laag; daarom zet elke schrijfactie tijdens
+// het sturen ATNA gelijk aan de ATN-stand die er op dat moment hoort.
+
+drivecode:
+.pseudopc DRIVECODE {
+d_start:
+        sei
+        lda $180e                          // VIA1-interrupts (ATN) uit, de oude stand bewaren
+        sta d_ier
+        lda #$7f
+        sta $180e
+        lda #D_BEZIG
+        sta $1800
+        lda #18                            // de directory: spoor 18, sector 1
+        sta $06
+        lda #1
+        sta $07
+d_dir:  jsr d_lees
+        bcs d_fout
+        ldx #0
+d_item: lda $0302, x                       // bestandstype 0 = leeg
+        beq d_verder
+        lda $0305, x
+        cmp d_naam
+        bne d_verder
+        lda $0306, x
+        cmp d_naam + 1
+        bne d_verder
+        lda $0307, x
+        cmp #$a0
+        bne d_verder
+        lda $0303, x                       // gevonden: de eerste sector
+        sta $06
+        lda $0304, x
+        sta $07
+        jmp d_sector
+d_verder:
+        txa
+        clc
+        adc #32
+        tax
+        bne d_item
+        lda $0300                          // volgende directorysector
+        beq d_fout
+        sta $06
+        lda $0301
+        sta $07
+        jmp d_dir
+d_sector:
+        jsr d_lees
+        bcs d_fout
+        lda #D_KLAAR
+        sta $1800
+        lda #0                             // status: goed
+        jsr d_stuur
+        ldx #0
+d_data: lda $0300, x
+        jsr d_stuur
+        inx
+        bne d_data
+        jsr d_pauze                        // de C64 moet het laatste bitpaar nog kunnen lezen
+        lda #D_BEZIG
+        sta $1800
+        lda $0300                          // de keten volgen
+        beq d_eind
+        sta $06
+        lda $0301
+        sta $07
+        jmp d_sector
+d_fout: lda #D_KLAAR
+        sta $1800
+        lda #$ff                           // status: mislukt
+        jsr d_stuur
+d_eind: jsr d_pauze
+        lda #0
+        sta $1800                          // bus vrij
+        lda #$7f
+        sta $180d                          // ATN-vlaggen van het sturen wissen
+        lda d_ier
+        ora #$80
+        sta $180e
+        cli
+        rts                                // terug naar de DOS
+
+// na de laatste byte: de C64 leest het laatste paar uiterlijk ~80 cycli na zijn ATN-wissel (badline,
+// NMI); pas daarna mag de bus iets anders laten zien
+d_pauze:
+        ldy #30                            // 30 x 5 cycli
+d_p:    dey
+        bne d_p
+        rts
+
+// sector ($06/$07) naar buffer 0 ($0300) met een job; de controller doet het werk in de IRQ
+d_lees: lda #5
+        sta d_poging
+d_opnieuw:
+        lda #$80                           // job: lezen
+        sta $00
+        cli
+d_wacht:
+        lda $00
+        bmi d_wacht
+        sei
+        cmp #2                             // 1 = goed
+        bcc d_ok
+        dec d_poging
+        bne d_opnieuw
+d_ok:   rts                                // C = 1: fout
+
+// A naar de C64: per ATN-wissel twee bits; ATNA volgt ATN (aan bij wissel 1 en 3)
+d_stuur:
+        pha                                // 3
+        and #$0f                           // 2
+        tay                                // 2
+        lda d_paara, y                     // 4   bit 1-0
+d_w1:   bit $1800                          // 4
+        bpl d_w1                           // 2/3
+        sta $1800                          // 4   uiterlijk 13 cycli na de wissel
+        lda d_paarb, y                     // 4   bit 3-2
+d_w2:   bit $1800
+        bmi d_w2
+        sta $1800
+        pla                                // 4
+        lsr                                // 8
+        lsr
+        lsr
+        lsr
+        tay                                // 2
+        lda d_paara, y                     // 4   bit 5-4
+d_w3:   bit $1800
+        bpl d_w3
+        sta $1800
+        lda d_paarb, y                     // bit 7-6
+d_w4:   bit $1800
+        bmi d_w4
+        sta $1800
+        rts
+
+d_paara:  .fill 16, paar(i & 3) | %00010000
+d_paarb:  .fill 16, paar((i >> 2) & 3)
+d_naam:   .byte $4c, $31                   // "L1": het cijfer zet de C64 erin
+d_ier:    .byte 0
+d_poging: .byte 0
+d_eindcode:
+}
+.errorif d_eindcode > $0700 - 31, "drivecode raakt de BAM-buffer ($0700)"
+
+// ---- de melding tijdens het laden --------------------------------------------------------------
+// In multicolor-bitmap is een beeldpunt twee keer zo breed, dus elke letter van het font wordt twee
+// cellen breed (elk bit -> een bitpaar) en ook twee cellen hoog (elke letterrij -> twee lijnen):
+// letterrij 0-3 in bitmaprij 23, 4-7 in rij 24. Per letterrij kiest het bitpaar de kleur, zo krijgt de
+// tekst hetzelfde goudverloop als de HUD: 01 = hoge schermnibble, 10 = lage, 11 = kleur-RAM.
+.const MELDRIJ = 23
+.const MELDKOL = [40 - 2 * [meldeind - meldtekst]] / 2
+.const MELDSCHERM1 = [WIT << 4] | GEEL     // rij 23: letterrij 1 wit, 2 geel, 3 geel
+.const MELDKLEUR1  = GEEL
+.const MELDSCHERM2 = [GEEL << 4] | ORANJE  // rij 24: letterrij 4 geel, 5-6 oranje, 7 bruin
+.const MELDKLEUR2  = BRUIN
+
+// HUD-regels bewaren, kleuren voor rij 23-24 zetten, de letters groot in de bitmap
 melding_aan: {
         jsr onder_wis                      // rij 23-24 van de bitmap is anders oud geheugen (strepen)
-        ldx #79
+        ldx #39
 bewaar: lda SCHERM + 920, x
         sta hudbewaar, x
-        lda #MELDKLEUR
+        lda SCHERM + 960, x
+        sta hudbewaar + 40, x
+        lda #MELDSCHERM1
         sta SCHERM + 920, x
+        lda #MELDSCHERM2
+        sta SCHERM + 960, x
+        lda #MELDKLEUR1
+        sta KLEURRAM + 920, x
+        lda #MELDKLEUR2
+        sta KLEURRAM + 960, x
         dex
         bpl bewaar
         lda #<[BITMAP + MELDRIJ * 320 + MELDKOL * 8]
@@ -99,8 +572,11 @@ bewaar: lda SCHERM + 920, x
         sta zp_dst + 1
         ldx #0
 letter: lda meldtekst, x
-        beq klaar
-        sta zp_src                         // tekenadres = TEKENS + code * 8
+        cmp #$ff
+        bne teken
+        rts
+teken:  stx tmp3
+        sta zp_src                         // letteradres = lettertype + code * 8
         lda #0
         sta zp_src + 1
         asl zp_src
@@ -109,33 +585,88 @@ letter: lda meldtekst, x
         rol zp_src + 1
         asl zp_src
         rol zp_src + 1
+        lda zp_src
+        clc
+        adc #<lettertype
+        sta zp_src
         lda zp_src + 1
-        clc
-        adc #>TEKENS
+        adc #>lettertype
         sta zp_src + 1
-        ldy #7
-regel:  lda (zp_src), y
-        sta (zp_dst), y
-        dey
-        bpl regel
-        lda zp_dst
+        lda zp_dst                         // zp_kk: de bitmapcellen van deze letter (eerst rij 23)
+        sta zp_kk
+        lda zp_dst + 1
+        sta zp_kk + 1
+        ldx #1                             // letterrij 1-7 (rij 0 is leeg)
+rij:    cpx #4
+        bne zelfde
+        lda zp_dst                         // vanaf letterrij 4: bitmaprij 24
         clc
-        adc #8
+        adc #<320
+        sta zp_kk
+        lda zp_dst + 1
+        adc #>320
+        sta zp_kk + 1
+zelfde: txa
+        tay
+        lda (zp_src), y
+        sta tmp
+        lsr
+        lsr
+        lsr
+        lsr
+        tay
+        lda breed, y                       // linker vier punten -> linkercel
+        and masker, x
+        sta tmp2
+        lda tmp
+        and #$0f
+        tay
+        lda breed, y                       // rechter vier punten -> rechtercel
+        and masker, x
+        sta tmp
+        ldy celrij, x
+        lda tmp2
+        sta (zp_kk), y
+        iny
+        sta (zp_kk), y
+        tya
+        clc
+        adc #7
+        tay
+        lda tmp
+        sta (zp_kk), y
+        iny
+        sta (zp_kk), y
+        inx
+        cpx #8
+        bne rij
+        lda zp_dst                         // twee cellen verder
+        clc
+        adc #16
         sta zp_dst
         bcc volgende
         inc zp_dst + 1
 volgende:
+        ldx tmp3
         inx
-        bne letter
-klaar:  rts
+        jmp letter
 }
 
-// bitmaprij 23 weer leeg, de HUD-regels terug (de IRQ zet zo meteen rij 23-24 weer in tekstmodus)
+// vier beeldpunten -> vier bitparen 11
+breed:  .byte $00, $03, $0c, $0f, $30, $33, $3c, $3f, $c0, $c3, $cc, $cf, $f0, $f3, $fc, $ff
+// per letterrij het bitpaar (dus de kleur): rij 1 = 01, 2-3 = 10/11 ... zie MELDSCHERM/MELDKLEUR
+masker: .byte $00, $55, $aa, $ff, $55, $aa, $aa, $ff
+// de eerste lijn van letterrij n in de cel (elke rij is twee lijnen hoog)
+celrij: .byte 0, 2, 4, 6, 0, 2, 4, 6
+
+// bitmaprij 23-24 weer leeg, de HUD-regels en hun kleuren terug (de IRQ zet ze zo weer in tekstmodus)
 melding_uit: {
         jsr onder_wis
         ldx #79
 terug:  lda hudbewaar, x
         sta SCHERM + 920, x
+        lda #ZWART
+        sta KLEURRAM + 920, x
         dex
         bpl terug
         rts
@@ -157,5 +688,5 @@ wis:    sta BITMAP + 23 * 320, x
 
 meldtekst: .text "LOADING LEVEL "
 meldcijfer: .text "1"
-meldeind:  .byte 0
+meldeind:  .byte $ff
 hudbewaar: .fill 80, 0

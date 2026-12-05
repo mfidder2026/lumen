@@ -116,7 +116,8 @@ rest:   sta BITMAP + $1f00, x
         rts
 }
 
-// kleur-RAM: rij 0-22 uit het beeld (KLEURKOPIE), rij 23 geel, rij 24 lichtblauw
+// kleur-RAM: rij 0-22 uit het beeld (KLEURKOPIE), rij 23-24 zwart (de HUD-letters zijn omgekeerd:
+// de letter zelf krijgt de achtergrondkleur uit het kleurverloop van de IRQ)
 kleur_init: {
         ldx #0
 lus:    lda KLEURKOPIE, x
@@ -133,9 +134,8 @@ rest:   lda KLEURKOPIE + $300, x
         cpx #920 - $300
         bne rest
         ldx #39
-hud:    lda #GEEL
-        sta KLEURRAM + 920, x
-        lda #LBLAUW
+        lda #ZWART
+hud:    sta KLEURRAM + 920, x
         sta KLEURRAM + 960, x
         dex
         bpl hud

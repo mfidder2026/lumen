@@ -13,7 +13,8 @@
 //   $c000-$c3e7  scherm: rij 0-22 = bitmapkleuren, rij 23-24 = tekstregels (HUD)
 //   $c3f8-$c3ff  spritepointers
 //   $c400-$c7ff  spritevormen (pointer $10-$1f)
-//   $c800-$cfff  tekenset (kopie van de ROM; in bank 3 ziet de VIC geen karakter-ROM)
+//   $c800-$c9ff  tekenset: het eigen font, schermcode $00-$3f, omgekeerd (tools/lettertype.py)
+//   $ca00-$caff  sectorbuffer van de snellader
 //   $e000-$ff3f  bitmap (onder de KERNAL-ROM; met $01 = $35 gewoon RAM)
 //   $fffa-$ffff  NMI-/IRQ-vectoren
 
@@ -40,6 +41,7 @@
 .const RIJBUF    = $9000
 .const LAADBUF   = $5000                 // een level van schijf: drie LZ-stromen (bitmap, scherm, kleur)
 .const KLEURKOPIE = $7a00                // 920 bytes kleur-RAM van het beeld
+.const SEKTORBUF = $ca00                 // snellader: één sector van 256 bytes
 .const KOPIEOFS  = [KLEURKOPIE - KLEURRAM] & $ffff
 
 .const D018_BITMAP = screenToD018(SCHERM) | bitmapToD018(BITMAP)      // $08
@@ -52,6 +54,7 @@
 .const MAXSPOOR  = 250
 .const SPLITRIJ  = 234                   // laatste lijn van bitmaprij 22: daarna tekst
 .const ONDERRIJ  = 251                   // in de onderrand: terug naar bitmap
+.const HUDLIJNEN = 15                    // kleurwissels in de HUD (zie hudlijn in lumen.asm)
 .const SPELERTEMPO = 2                   // beelden per stap
 .const LONTSTART = 25                    // stilstand (in stappen van 2 beelden) voor de lont gaat branden
 .const AANTAL_LEVELS = 8
@@ -106,6 +109,7 @@
 .const BLAUW = 6
 .const GEEL = 7
 .const ORANJE = 8
+.const BRUIN = 9
 .const ROZE = 10
 .const LGROEN = 13
 .const LBLAUW = 14
@@ -201,3 +205,4 @@
 .label zp_kl     = $6b      // 2 bytes: kleur-RAM onder een cel
 .label zp_kk     = $6d      // 2 bytes: dezelfde plek in KLEURKOPIE
 .label laadfout  = $6f      // 0 = laatste level van schijf gelukt
+.label geensnel  = $70      // 1 = de snellader vond geen 1541: voortaan de KERNAL

@@ -15,16 +15,18 @@
 #import "src/kaart.asm"
 
 // diskette: het programma + de acht levelbeelden (tools/maakkunst.py) -> build/lumen.d64
+// De levels staan met interleave 12: de snellader (src/schijf.asm) is ~0,1 s bezig met een sector
+// (lezen, overdragen, volgende job); met 10 net te kort, dan kost elke sector een extra omwenteling.
 .disk [filename="build/lumen.d64", name="LUMEN", id="26"] {
         [name="LUMEN", type="prg", segments="Default"],
-        [name="L1", type="prg", prgFiles="data/lumen/l1.prg"],
-        [name="L2", type="prg", prgFiles="data/lumen/l2.prg"],
-        [name="L3", type="prg", prgFiles="data/lumen/l3.prg"],
-        [name="L4", type="prg", prgFiles="data/lumen/l4.prg"],
-        [name="L5", type="prg", prgFiles="data/lumen/l5.prg"],
-        [name="L6", type="prg", prgFiles="data/lumen/l6.prg"],
-        [name="L7", type="prg", prgFiles="data/lumen/l7.prg"],
-        [name="L8", type="prg", prgFiles="data/lumen/l8.prg"],
+        [name="L1", type="prg", interleave=12, prgFiles="data/lumen/l1.prg"],
+        [name="L2", type="prg", interleave=12, prgFiles="data/lumen/l2.prg"],
+        [name="L3", type="prg", interleave=12, prgFiles="data/lumen/l3.prg"],
+        [name="L4", type="prg", interleave=12, prgFiles="data/lumen/l4.prg"],
+        [name="L5", type="prg", interleave=12, prgFiles="data/lumen/l5.prg"],
+        [name="L6", type="prg", interleave=12, prgFiles="data/lumen/l6.prg"],
+        [name="L7", type="prg", interleave=12, prgFiles="data/lumen/l7.prg"],
+        [name="L8", type="prg", interleave=12, prgFiles="data/lumen/l8.prg"],
 }
 
 BasicUpstart2(start)
@@ -49,19 +51,19 @@ start: {
         sta $d021
         lda #$0b                           // beeld uit zolang we opbouwen
         sta $d011
-        // tekenset uit de ROM naar $c800 (in bank 3 ziet de VIC geen karakter-ROM)
-        lda #$33
-        sta $01
-        ldx #0
-kopie:
-        .for (var p = 0; p < 8; p++) {
-        lda $d000 + p * $100, x
-        sta TEKENS + p * $100, x
-        }
-        inx
-        bne kopie
         lda #$35                           // BASIC en KERNAL uit, I/O aan
         sta $01
+        // het eigen font (tools/lettertype.py) omgekeerd naar $c800: in de HUD is de letter de
+        // achtergrondkleur ($d021), die de IRQ per rasterlijn verandert; de rest van de cel is zwart
+        ldx #0
+kopie:  lda lettertype, x
+        eor #$ff
+        sta TEKENS, x
+        lda lettertype + $100, x
+        eor #$ff
+        sta TEKENS + $100, x
+        inx
+        bne kopie
         lda $dd02
         ora #%00000011
         sta $dd02
@@ -89,6 +91,7 @@ spr:    lda sprdata, x
         sta frame
         sta irqfase
         sta testinv
+        sta geensnel
         sta inv
         sta vorig
         sta toets
@@ -125,8 +128,9 @@ spr:    lda sprdata, x
 }
 
 // ---------------------------------------------------------------- raster-IRQ ($fffe)
-// fase 0 (lijn 234): onder het speelveld naar tekstmodus voor de twee HUD-regels
-// fase 1 (lijn 251): in de onderrand terug naar bitmap; beeldteller + geluid
+// lijn 234: onder het speelveld naar tekstmodus voor de twee HUD-regels; daarna per rasterlijn een
+// achtergrondkleur (het kleurverloop door de letters) en op lijn 251, in de onderrand, terug naar
+// bitmap; beeldteller + geluid. Kost ongeveer 17 rasterlijnen per beeld.
 irq: {
         pha
         txa
@@ -145,11 +149,19 @@ irq: {
         sta $d018
         sty $d016
         stx $d011
-        lda #1
-        sta irqfase
-        lda #ONDERRIJ
-        sta $d012
-        jmp uit
+        lda $d012                          // veel te laat (al in het volgende beeld)? geen verloop
+        cmp #SPLITRIJ
+        bcc onder
+        ldy #0
+verloop:
+        lda hudkleur, y
+        ldx hudlijn, y
+wacht:  cpx $d012                          // wacht tot lijn X + 1 begint; de schrijfactie valt
+        bcs wacht                          // dan nog in de linkerrand (kolom 0 is altijd leeg)
+        sta $d021
+        iny
+        cpy #HUDLIJNEN
+        bne verloop
 onder:  lda boven_d018
         sta $d018
         lda boven_d016
@@ -171,6 +183,15 @@ uit:    pla
 }
 
 nmi:    rti
+
+// het kleurverloop door de HUD-letters (zelfde als VERLOOP_BOVEN/ONDER in tools/lettertype.py).
+// Tekstrij 23 begint op lijn 235, rij 24 op 243; letterrij 0 is leeg (daar valt de badline).
+hudlijn:  .fill 7, SPLITRIJ + 1 + i        // schrijven zodra lijn 236..242 begint: regel 1, letterrij 1-7
+          .fill 7, SPLITRIJ + 9 + i        // lijn 244..250: regel 2
+          .byte ONDERRIJ - 1               // lijn 251: weer zwart voor de bitmap
+hudkleur: .byte WIT, GEEL, GEEL, GEEL, ORANJE, ORANJE, BRUIN
+          .byte WIT, LGROEN, CYAAN, CYAAN, LBLAUW, LBLAUW, BLAUW
+          .byte ZWART
 
 beeld_uit: {
         lda #$2b                           // bitmap, DEN uit: het hele beeld blijft rand
@@ -475,5 +496,6 @@ laad_level: {
 // ---------------------------------------------------------------- titelbeeld en sprites (levels: L1..L8 op de schijf)
 titeldata: .import binary "data/lumen/titel.lz"
 sprdata:   .import binary "data/lumen/sprites.bin"
+lettertype: .import binary "data/lumen/font.bin"   // schermcode $00-$3f, rechtop (1 = letter)
 
 .errorif * > LAADBUF, "programma loopt de laadbuffer in"

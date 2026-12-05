@@ -1,7 +1,9 @@
 // src/speler.asm — invoer, de speler op de rand, snijden en de lont
 
-// ---- invoer: joystick poort 2 ($dc00) + toetsen W A S D, SPATIE, P, RUN/STOP ---------
+// ---- invoer: joystick poort 2 ($dc00) + toetsen W A S D, cursortoetsen, SPATIE, P, RUN/STOP ---------
 // Matrix (CIA1): kolom kiezen via $dc00 (actief laag), rij lezen op $dc01 (actief laag).
+// De C64 heeft twee cursortoetsen; omhoog en links zijn die met SHIFT erbij. Een emulator doet dat
+// ook zo met de pijltjestoetsen van de pc (SHIFT + CRSR omlaag = omhoog).
 lees_invoer: {
         lda inv
         sta vorig
@@ -71,7 +73,42 @@ geenstop:
         lda toets
         ora #1
         sta toets
-geenp:  lda #$ff
+geenp:  lda #%11111110                     // kolom 0: CRSR omlaag/omhoog (rij 7), CRSR rechts/links (rij 2)
+        sta $dc00
+        lda $dc01
+        eor #$ff
+        and #%10000100
+        beq geencrsr
+        sta tmp
+        ldx #%00001010                     // zonder SHIFT: omlaag (2) en rechts (8)
+        lda #%11111101                     // kolom 1: linker SHIFT (rij 7)
+        sta $dc00
+        lda $dc01
+        bpl shift
+        lda #%10111111                     // kolom 6: rechter SHIFT (rij 4)
+        sta $dc00
+        lda $dc01
+        and #%00010000
+        bne geenshift
+shift:  ldx #%00000101                     // met SHIFT: omhoog (1) en links (4)
+geenshift:
+        stx tmp2
+        lda tmp
+        bpl geenverticaal
+        lda tmp2
+        and #%00000011
+        ora inv
+        sta inv
+geenverticaal:
+        lda tmp
+        and #%00000100
+        beq geencrsr
+        lda tmp2
+        and #%00001100
+        ora inv
+        sta inv
+geencrsr:
+        lda #$ff
         sta $dc00
         lda testinv                        // testbesturing van buitenaf (monitor)
         beq echt

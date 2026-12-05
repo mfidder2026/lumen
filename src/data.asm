@@ -29,7 +29,7 @@ ber4:   Midden("PAUSED - PRESS P")
 berichtlo: .byte <ber0, <ber1, <ber2, <ber3, <ber4
 berichthi: .byte >ber0, >ber1, >ber2, >ber3, >ber4
 
-tekst0: Midden("JOYSTICK PORT 2  OR  W A S D + SPACE")
+tekst0: Midden("JOYSTICK 2, ARROW KEYS OR WASD + SPACE")
 tekst1: Midden("HOLD FIRE AND STEER TO CUT THE DARK")
 tekst2: Midden("CLOSE YOUR LINE TO CLAIM THE LIGHT")
 tekst3: Midden("CLAIM 75 PERCENT TO CLEAR A LEVEL")

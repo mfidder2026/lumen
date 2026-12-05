@@ -18,6 +18,7 @@ Uitvoer:
   data/lumen/titel.lz      titelbeeld: drie LZ-stromen achter elkaar (bitmap 7360, scherm 920, kleur 920)
   data/lumen/l1.prg .. l8.prg  de levelbeelden voor de schijf: laadadres $5000 + dezelfde drie stromen
   data/lumen/sprites.bin   8 spriteblokken van 64 bytes
+  data/lumen/font.bin      het eigen font, schermcodes $00-$3f (tools/lettertype.py)
   build/lumen/beeldNN.png  hoe het op de C64 staat (2x vergroot); bronNN.png = de render ervoor
   build/lumen/overzicht.png
 
@@ -39,6 +40,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import c64beeld as cb  # noqa: E402  (palet + Lab-afstanden)
 import beelden  # noqa: E402
 import c64omzet  # noqa: E402
+import lettertype  # noqa: E402
 
 W, H = 320, 184           # speelveld in hires-beeldpunten
 MW = W // 2               # multicolor-breedte
@@ -232,6 +234,8 @@ def main():
     data = b"".join(sprites())
     (UIT / "sprites.bin").write_bytes(data)
     print(f"sprites: {len(data) // 64} blokken")
+    (UIT / "font.bin").write_bytes(lettertype.font())
+    print("font: 64 tekens")
 
 
 if __name__ == "__main__":
