@@ -1,0 +1,479 @@
+// lumen.asm — LUMEN: een eigen snij-en-claimspel voor de Commodore 64 (Kick Assembler 5.x, PAL)
+//
+// Het veld is donker. Je beweegt over de rand van het licht; met vuur ingedrukt snijd je een lijn het
+// donker in. Sluit je de lijn op de rand, dan wordt alles aan de kant zonder de kern licht en zie je
+// een stuk van het beeld. 75 % = level gehaald. De kern of een vonk die je lijn raakt kost een leven;
+// sta je stil tijdens het snijden, dan brandt er een lont over je lijn naar je toe.
+//
+// Ontwerp: docs/LUMEN.md. Beelden en sprites: tools/maakkunst.py (alles zelf getekend).
+// Bouwen:  python3 tools/maakkunst.py && ./build.sh lumen.asm   -> build/lumen.prg + build/lumen.d64
+// Testen:  python3 tools/speeltest.py
+
+.cpu _6502
+.encoding "screencode_upper"
+
+#import "src/kaart.asm"
+
+// diskette: het programma + de acht levelbeelden (tools/maakkunst.py) -> build/lumen.d64
+.disk [filename="build/lumen.d64", name="LUMEN", id="26"] {
+        [name="LUMEN", type="prg", segments="Default"],
+        [name="L1", type="prg", prgFiles="data/lumen/l1.prg"],
+        [name="L2", type="prg", prgFiles="data/lumen/l2.prg"],
+        [name="L3", type="prg", prgFiles="data/lumen/l3.prg"],
+        [name="L4", type="prg", prgFiles="data/lumen/l4.prg"],
+        [name="L5", type="prg", prgFiles="data/lumen/l5.prg"],
+        [name="L6", type="prg", prgFiles="data/lumen/l6.prg"],
+        [name="L7", type="prg", prgFiles="data/lumen/l7.prg"],
+        [name="L8", type="prg", prgFiles="data/lumen/l8.prg"],
+}
+
+BasicUpstart2(start)
+
+*=$0810 "Code"
+
+// ---------------------------------------------------------------- opstart
+start: {
+        sei
+        cld
+        ldx #$ff
+        txs
+        lda #$7f                           // CIA-interrupts uit en bevestigen
+        sta $dc0d
+        sta $dd0d
+        lda $dc0d
+        lda $dd0d
+        lda #0
+        sta $d01a
+        sta $d015
+        sta $d020
+        sta $d021
+        lda #$0b                           // beeld uit zolang we opbouwen
+        sta $d011
+        // tekenset uit de ROM naar $c800 (in bank 3 ziet de VIC geen karakter-ROM)
+        lda #$33
+        sta $01
+        ldx #0
+kopie:
+        .for (var p = 0; p < 8; p++) {
+        lda $d000 + p * $100, x
+        sta TEKENS + p * $100, x
+        }
+        inx
+        bne kopie
+        lda #$35                           // BASIC en KERNAL uit, I/O aan
+        sta $01
+        lda $dd02
+        ora #%00000011
+        sta $dd02
+        lda $dd00                          // VIC-bank 3; lees-wijzig-schrijf (seriële bus)
+        and #%11111100
+        ora #toVicBank(SCHERM)
+        sta $dd00
+        lda #<irq
+        sta $fffe
+        lda #>irq
+        sta $ffff
+        lda #<nmi
+        sta $fffa
+        lda #>nmi
+        sta $fffb
+        ldx #0                             // spritevormen naar $c400 (8 blokken = 512 bytes)
+spr:    lda sprdata, x
+        sta SPRBLOK, x
+        lda sprdata + $100, x
+        sta SPRBLOK + $100, x
+        inx
+        bne spr
+        // zeropage-toestand
+        lda #0
+        sta frame
+        sta irqfase
+        sta testinv
+        sta inv
+        sta vorig
+        sta toets
+        sta vorigtoets
+        sta muziek_aan
+        sta hi
+        sta hi + 1
+        sta hi + 2
+        lda #$a5
+        sta rnd
+        lda #$5a
+        sta rnd + 1
+        jsr geluid_init
+        jsr beeld_uit
+        lda #D018_BITMAP
+        sta boven_d018
+        lda #$18
+        sta boven_d016
+        lda #D018_TEKST
+        sta onder_d018
+        lda #$08
+        sta onder_d016
+        lda #SPLITRIJ
+        sta $d012
+        lda $d011
+        and #$7f                           // rasterbit 8 wissen
+        sta $d011
+        lda #1
+        sta $d01a
+        lda #$ff
+        sta $d019
+        cli
+        jmp titel
+}
+
+// ---------------------------------------------------------------- raster-IRQ ($fffe)
+// fase 0 (lijn 234): onder het speelveld naar tekstmodus voor de twee HUD-regels
+// fase 1 (lijn 251): in de onderrand terug naar bitmap; beeldteller + geluid
+irq: {
+        pha
+        txa
+        pha
+        tya
+        pha
+        cld                                // de hoofdlus rekent soms in BCD
+        asl $d019
+        lda irqfase
+        bne onder
+        ldx onder_d011
+        ldy onder_d016
+        lda onder_d018
+        nop
+        nop
+        sta $d018
+        sty $d016
+        stx $d011
+        lda #1
+        sta irqfase
+        lda #ONDERRIJ
+        sta $d012
+        jmp uit
+onder:  lda boven_d018
+        sta $d018
+        lda boven_d016
+        sta $d016
+        lda boven_d011
+        sta $d011
+        lda #0
+        sta irqfase
+        lda #SPLITRIJ
+        sta $d012
+        inc frame
+        jsr geluid_speel
+uit:    pla
+        tay
+        pla
+        tax
+        pla
+        rti
+}
+
+nmi:    rti
+
+beeld_uit: {
+        lda #$2b                           // bitmap, DEN uit: het hele beeld blijft rand
+        sta boven_d011
+        lda #$0b
+        sta onder_d011
+        rts
+}
+
+beeld_aan: {
+        lda #$3b                           // bitmap, beeld aan, 25 rijen, yscroll 3
+        sta boven_d011
+        lda #$1b                           // tekst
+        sta onder_d011
+        rts
+}
+
+wacht_beeld: {
+        lda frame
+wacht:  cmp frame
+        beq wacht
+        rts
+}
+
+// A = aantal beelden; vuur (flank) breekt af
+wacht_n: {
+        sta wachttel
+lus:    jsr wacht_beeld
+        jsr lees_invoer
+        lda druk
+        and #$10
+        bne uit
+        dec wachttel
+        bne lus
+uit:    rts
+}
+
+// ---------------------------------------------------------------- titel
+titel: {
+        jsr beeld_uit
+        jsr wacht_beeld
+        jsr wacht_beeld
+        lda #0
+        sta $d015
+        lda #0
+        jsr laad_beeld
+        jsr kleur_init
+        jsr onthul_alles
+        lda #0
+        sta tekstnr
+        sta titeltel
+        jsr titel_hud
+        jsr beeld_aan
+        ldx #MZ_TITEL
+        jsr muziek_start
+lus:    jsr wacht_beeld
+        jsr lees_invoer
+        inc titeltel
+        lda titeltel
+        cmp #150
+        bne geentekst
+        lda #0
+        sta titeltel
+        inc tekstnr
+        lda tekstnr
+        cmp #AANTAL_TEKSTEN
+        bcc nieuw
+        lda #0
+        sta tekstnr
+nieuw:  jsr titel_hud
+geentekst:
+        lda druk
+        and #$10
+        beq lus
+        jsr muziek_stop
+        lda #SFX_KLIK
+        jsr sfx
+        jmp nieuw_spel
+}
+
+// ---------------------------------------------------------------- spelverloop
+nieuw_spel: {
+        lda #0
+        sta score
+        sta score + 1
+        sta score + 2
+        sta level
+        sta ronde
+        lda #1
+        sta levelbcd
+        lda #3
+        sta levens
+        jmp level_start
+}
+
+level_start: {
+        jsr beeld_uit
+        jsr wacht_beeld
+        jsr wacht_beeld
+        lda #0
+        sta $d015
+        jsr laad_level
+        jsr beeld_aan
+        jsr sprites_zetten
+        ldx #BER_KLAAR
+        jsr hud_bericht
+        lda #100
+        jsr wacht_n
+        jsr hud_teken
+        jmp spel_lus
+}
+
+spel_lus: {
+lus:    jsr wacht_beeld
+        jsr lees_invoer
+        lda druktoets
+        and #1
+        beq geenpauze
+        jsr pauze
+geenpauze:
+        lda toets
+        and #2
+        beq door
+        jsr muziek_stop
+        jmp titel
+door:   jsr speler_stap
+        lda dood
+        bne sterft
+        jsr lont_stap
+        lda dood
+        bne sterft
+        jsr vijanden_stap
+        lda dood
+        bne sterft
+        jsr sprites_zetten
+        lda gewonnen
+        bne klaar
+        jmp lus
+sterft: jmp doodgaan
+klaar:  jmp level_klaar
+}
+
+pauze: {
+        ldx #BER_PAUZE
+        jsr hud_bericht
+lus:    jsr wacht_beeld
+        jsr lees_invoer
+        lda druktoets
+        and #1
+        beq lus
+        jmp hud_teken
+}
+
+doodgaan: {
+        jsr sprites_zetten
+        lda #SFX_DOOD
+        jsr sfx
+        lda #60
+        sta doodtel
+lus:    jsr wacht_beeld
+        lda doodtel
+        and #7
+        tax
+        lda doodkleur, x
+        sta $d027
+        lda doodtel
+        and #4
+        beq zwart
+        lda #ROOD
+zwart:  sta $d020
+        dec doodtel
+        bne lus
+        lda #0
+        sta $d020
+        lda #WIT
+        sta $d027
+        jsr wis_spoor
+        lda #0
+        sta dood
+        sta tekent
+        sta lontaan
+        sta stiltel
+        dec levens
+        jsr hud_getallen
+        jsr sprites_zetten
+        lda levens
+        bne verder
+        jmp game_over
+verder: lda #40
+        jsr wacht_n
+        jmp spel_lus
+}
+doodkleur: .byte WIT, GEEL, ORANJE, ROOD, PAARS, ROOD, ORANJE, GEEL
+
+level_klaar: {
+        lda #0
+        sta $d015
+        ldx #MZ_KLAAR
+        jsr muziek_start
+        jsr onthul_wipe
+        // bonus: 1000 punten per procent boven 75
+        lda pct
+        sec
+        sbc #75
+        beq geenbonus
+        bcc geenbonus
+        tax
+bonus:  jsr score_1000
+        dex
+        bne bonus
+geenbonus:
+        ldx #BER_GEHAALD
+        lda pct
+        cmp #90
+        bcc geenleven
+        lda levens
+        cmp #9
+        bcs geenleven
+        inc levens
+        ldx #BER_EXTRA
+geenleven:
+        stx tmp3
+        jsr hud_teken
+        ldx tmp3
+        jsr hud_bericht
+        lda #250
+        jsr wacht_n
+        jsr muziek_stop
+        // volgend level; na het laatste opnieuw, maar sneller
+        inc level
+        lda level
+        cmp #AANTAL_LEVELS
+        bcc zelfde
+        lda #0
+        sta level
+        inc ronde
+zelfde: sed
+        lda levelbcd
+        clc
+        adc #1
+        sta levelbcd
+        cld
+        jmp level_start
+}
+
+game_over: {
+        lda #0
+        sta $d015
+        // nieuwe topscore?
+        lda score + 2
+        cmp hi + 2
+        bcc geenhi
+        bne nieuwhi
+        lda score + 1
+        cmp hi + 1
+        bcc geenhi
+        bne nieuwhi
+        lda score
+        cmp hi
+        bcc geenhi
+nieuwhi:
+        lda score
+        sta hi
+        lda score + 1
+        sta hi + 1
+        lda score + 2
+        sta hi + 2
+geenhi: jsr hud_getallen
+        ldx #BER_OVER
+        jsr hud_bericht
+        ldx #MZ_GAMEOVER
+        jsr muziek_start
+        lda #250
+        jsr wacht_n
+        jsr muziek_stop
+        jmp titel
+}
+
+laad_level: {
+        lda level
+        clc
+        adc #1
+        jsr laad_beeld
+        jsr bitmap_wis
+        jsr kleur_init
+        jsr veld_init
+        jsr veld_teken
+        jsr speler_init
+        jsr vijanden_init
+        jsr sprites_init
+        jmp hud_teken
+}
+
+#import "src/veld.asm"
+#import "src/speler.asm"
+#import "src/vijand.asm"
+#import "src/scherm.asm"
+#import "src/geluid.asm"
+#import "src/data.asm"
+#import "src/schijf.asm"
+
+// ---------------------------------------------------------------- titelbeeld en sprites (levels: L1..L8 op de schijf)
+titeldata: .import binary "data/lumen/titel.lz"
+sprdata:   .import binary "data/lumen/sprites.bin"
+
+.errorif * > LAADBUF, "programma loopt de laadbuffer in"
