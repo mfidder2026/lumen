@@ -303,6 +303,7 @@ lus:
         inx
         bne lus
         sta VELDBLOK - 1                   // linksboven van cel (0, 0): is_rand kijkt ook daar
+        sta HOEKBUUR                       // en rechtsonder van cel (79, 45)
         ldx #1                             // binnen de rand: open
 rij:    lda veldlo, x
         sta zp_p
@@ -484,7 +485,7 @@ kern_cel: {
         rts
 }
 
-// vloedvulling vanuit celadres zp_t (breedte eerst, ringbuffer van 4 KB)
+// vloedvulling vanuit celadres zp_t (breedte eerst, ringbuffer van 3,75 KB: $9000 hoort bij het veld)
 vloed: {
         ldy #0
         lda #BEZOCHT
@@ -525,7 +526,7 @@ niet_leeg:
         bcc gelezen
         inc zp_qr + 1
         lda zp_qr + 1
-        cmp #>[RIJBUF + $1000]
+        cmp #>RIJEIND
         bne gelezen
         lda #>RIJBUF
         sta zp_qr + 1
@@ -562,7 +563,7 @@ qw_door:
         bcc terug
         inc zp_qw + 1
         lda zp_qw + 1
-        cmp #>[RIJBUF + $1000]
+        cmp #>RIJEIND
         bne terug
         lda #>RIJBUF
         sta zp_qw + 1

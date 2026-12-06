@@ -8,7 +8,8 @@
 //   $7a00-$7d97  kleur-RAM van het beeld (rij 0-22): om terug te zetten waar de snijlijn liep
 //   $7e00-$7eff  spoor: kolommen      $7f00-$7fff  spoor: rijen  (max. MAXSPOOR cellen)
 //   $8100-$8fff  het veld: 46 rijen x 80 cellen, met een rij BEZET erboven en eronder
-//   $9000-$9fff  ringbuffer voor de vloedvulling (2048 celadressen)
+//   $9000        BEZET: de buur rechtsonder van cel (79, 45), voor is_rand
+//   $9100-$9fff  ringbuffer voor de vloedvulling (1920 celadressen)
 //   $a000-$bcbf  het beeld van dit level (bitmap, 23 tekenrijen) — onder de BASIC-ROM
 //   $c000-$c3e7  scherm: rij 0-22 = bitmapkleuren, rij 23-24 = tekstregels (HUD)
 //   $c3f8-$c3ff  spritepointers
@@ -38,7 +39,8 @@
 .const SPOORY    = $7f00
 .const VELDBLOK  = $8100
 .const VELD      = $8150
-.const RIJBUF    = $9000
+.const RIJBUF    = $9100                 // ringbuffer van de vulling, per pagina rond tot RIJEIND
+.const RIJEIND   = $a000
 .const LAADBUF   = $5000                 // een level van schijf: drie LZ-stromen (bitmap, scherm, kleur)
 .const KLEURKOPIE = $7a00                // 920 bytes kleur-RAM van het beeld
 .const SEKTORBUF = $ca00                 // snellader: één sector van 256 bytes
@@ -61,7 +63,9 @@
 .const NVIJ      = 5                     // 0 = de kern, 1..4 = vonken (sprite 6 = de jager)
 
 .errorif DOEL != 2574, "DOEL hoort 2574 te zijn"
-.errorif VELD + KH * KW + KW > RIJBUF, "veld past niet"
+.const HOEKBUUR  = VELD + KH * KW + KW  // $9000: schuin rechtsonder van cel (79, 45), net na het veld
+.errorif HOEKBUUR >= RIJBUF, "veld past niet"
+.errorif [RIJBUF & $ff] != 0 || [RIJEIND & $ff] != 0, "ringbuffer hoort op paginagrenzen"
 .errorif KLEURKOPIE + 920 > SPOORX, "kleurkopie past niet"
 .errorif [KLEURKOPIE & $ff] != 0, "kleurkopie hoort op een paginagrens"
 

@@ -110,41 +110,83 @@ class Spel:
             pass
 
 
+def hoekbuur(spel):
+    """$9000, de buur schuin rechtsonder van cel (79, 45): hoort altijd BEZET te zijn (zie is_rand)"""
+    a = VELD + KH * KW + KW
+    return c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a:04x}"])).get(a)
+
+
+def ringschrijf(spel):
+    """waar de vulling ophield met schrijven in de ringbuffer (zp_qw)"""
+    d = c64run.dump_bytes(spel.mon.run(["m 000a 000b"]))
+    return d.get(0x0A, 0) | d.get(0x0B, 0) << 8
+
+
 def standaard(spel):
-    toestand = ("px", "py", "tekent", "slen", "levens", "pct", "geclaimd", "score", "dood", "gewonnen", "laadfout")
+    """titel, level 1, een vak claimen, over de nieuwe rand naar een tweede vak, de lont. De kern staat
+    stil rechts, vonken en jager uit, en de speler zet precies de bedoelde stappen (stappen()). De eerste
+    vulling loopt één keer de ringbuffer rond ($9100-$9fff): daarna moet $9000 nog BEZET zijn."""
+    toestand = ("px", "py", "tekent", "slen", "levens", "pct", "geclaimd", "score", "laadfout")
+    controles = []
+
+    def controle_s(wat, ok, info=""):
+        controles.append(ok)
+        print(f"{wat}: {'goed' if ok else 'FOUT'} {info}")
+
     spel.beelden(60)
     spel.foto("titel")
-    spel.houd(VUUR, 4)
+    start_level(spel)
     spel.houd(NIETS, 20)
     spel.foto("klaar-voor-start")
-    spel.beelden(110)
-    spel.zet("jag_aan", 0)
-    print("start:", spel.lees(*toestand))
-    # een vak links onderin: omhoog, links, omlaag (de kern start in het midden)
-    spel.houd(VUUR | OP, 2 * 12)
-    print("na omhoog:", spel.lees(*toestand))
-    spel.houd(LINKS, 2 * 16)
-    print("na links:", spel.lees(*toestand))
+    spel.houd(NIETS, 110)
+    vijanden_stil(spel)
+    spel.beelden(2)
+    t = spel.lees(*toestand)
+    controle_s("start", (t["px"], t["py"], t["geclaimd"], t["laadfout"]) == (40, 45, 0, 0) and
+               hoekbuur(spel) == BEZET, f"{t}, $9000 = {hoekbuur(spel)}")
+    # vak 1 linksonder: kolom 24-40, rij 33-44 = 17 x 12 = 204 cellen (lijn meegeteld)
+    stappen(spel, VUUR | OP, 12)                       # (40, 33)
+    stappen(spel, LINKS, 16)                           # (24, 33)
+    spel.beelden(4)
     spel.foto("snijden")
-    spel.houd(NEER, 2 * 14)
-    spel.houd(NIETS, 10)
-    print("na omlaag:", spel.lees(*toestand))
+    stappen(spel, NEER, 12)                            # (24, 45): dicht
+    spel.houd(NIETS, 60)
+    t = spel.lees(*toestand)
+    rest = KW * KH - 2 * (KW + KH - 2) - 204           # zoveel cellen vult de kern: elk één keer in de rij
+    verwacht = 0x9100 + (2 * rest) % (0xA000 - 0x9100)
+    qw = ringschrijf(spel)
+    controle_s("vak 1", (t["px"], t["py"], t["slen"], t["tekent"], t["geclaimd"]) == (24, 45, 0, 0, 204),
+               str(t))
+    controle_s("ringbuffer", qw == verwacht and hoekbuur(spel) == BEZET,
+               f"{rest} cellen gevuld, schrijfwijzer ${qw:04x} (verwacht ${verwacht:04x}), $9000 = {hoekbuur(spel)}")
     spel.foto("geclaimd")
-    # langs de rand naar rechts en een tweede vak rechts
-    spel.houd(RECHTS, 2 * 34)
-    spel.houd(VUUR | OP, 2 * 14)
-    spel.houd(RECHTS, 2 * 18)
-    spel.houd(NEER, 2 * 16)
-    spel.houd(NIETS, 10)
-    print("tweede vak:", spel.lees(*toestand))
+    # over de nieuwe rand om het vak heen naar (58, 45); de onderrand eronder is geen rand meer
+    stappen(spel, OP, 12)                              # (24, 33)
+    stappen(spel, RECHTS, 16)                          # (40, 33)
+    stappen(spel, NEER, 12)                            # (40, 45)
+    stappen(spel, RECHTS, 18)                          # (58, 45)
+    # vak 2 rechtsonder: kolom 58-76, rij 31-44 = 19 x 14 = 266 cellen
+    stappen(spel, VUUR | OP, 14)                       # (58, 31)
+    stappen(spel, RECHTS, 18)                          # (76, 31)
+    stappen(spel, NEER, 14)                            # (76, 45): dicht
+    spel.houd(NIETS, 60)
+    t = spel.lees(*toestand)
+    controle_s("vak 2", (t["px"], t["py"], t["slen"], t["geclaimd"]) == (76, 45, 0, 470), str(t))
     spel.foto("tweede-vak")
-    # stilstaan tijdens het snijden: de lont moet branden
-    spel.houd(VUUR | OP, 2 * 6)
-    spel.houd(NIETS, 40)
+    # stilstaan tijdens het snijden: de lont brandt over de lijn, een leven kwijt, terug naar (77, 45)
+    levens = t["levens"]
+    stappen(spel, RECHTS, 1)                           # (77, 45): kolom 76 is nu zelf rand
+    stappen(spel, VUUR | OP, 6)                        # (77, 39)
+    spel.beelden(64)
     spel.foto("lont")
+    print("lont:", spel.lees("px", "py", "slen", "lontaan", "lontpos"))
+    tot(spel, "slen", 0, 30)
     spel.houd(NIETS, 150)
-    print("na lont:", spel.lees(*toestand))
+    t = spel.lees(*toestand)
+    controle_s("na de lont", (t["px"], t["py"], t["slen"], t["tekent"], t["levens"], t["geclaimd"]) ==
+               (77, 45, 0, 0, levens - 1, 470), str(t))
     spel.foto("na-lont")
+    print(f"{sum(controles)} van de {len(controles)} controles goed")
 
 
 def overgang(spel):

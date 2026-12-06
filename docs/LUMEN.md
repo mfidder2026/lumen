@@ -58,7 +58,9 @@ dan uit `$e800` (midden in de bitmap) en werd de HUD rommel. Hier krijgt elke he
 ## Het veld als cellen
 
 80 × 46 cellen van 4×4 beeldpunten (een halve multicolorbyte breed, vier lijnen hoog), één byte per cel
-op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de tabel vallen.
+op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de tabel vallen. De twee
+schuine buren daarbuiten, linksboven van (0, 0) en rechtsonder van (79, 45), zijn ook `BEZET` (`$80ff`
+en `$9000`).
 
 | Toestand | Betekenis | Tekenen |
 |---|---|---|
@@ -69,7 +71,7 @@ op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de t
 
 - **Rand:** een bezette cel met een open buur (ook schuin). Alleen daarover mag je lopen.
 - **Claimen:** lijn → `BEZET`; breedte-eerst-vulling vanuit de cel onder de kern over open cellen
-  (ringbuffer van 4 KB op `$9000`); elke open cel die niet bereikt is wordt licht.
+  (ringbuffer van 3,75 KB op `$9100`, 1920 celadressen); elke open cel die niet bereikt is wordt licht.
 - **Lichte buren van de lijn:** een vakje van 4×8 is 2×2 cellen. Gaat de lijn erdoor, dan wordt het
   kleur-RAM wit en zouden de lichte beeldpunten met code `%11` daar mee wit worden. `toon_spoor` kiest
   daarom de eerste keer per vakje (`vervanger`): van wit, zwart en de twee kleuren uit het scherm-RAM de
@@ -109,13 +111,14 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$4496` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$4499` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
 | `$80ff` | `BEZET`: de buur linksboven van cel (0, 0), voor `is_rand` |
 | `$8100–$8fff` | het veld |
-| `$9000–$9fff` | ringbuffer van de vulling |
+| `$9000` | `BEZET`: de buur rechtsonder van cel (79, 45), voor `is_rand` |
+| `$9100–$9fff` | ringbuffer van de vulling |
 | `$a000–$bcbf` | het beeld van het huidige level (onder de BASIC-ROM) |
 | `$c000–$c7ff` | scherm, spritepointers, spritevormen (10 van de 16 blokken) |
 | `$c800–$c9ff` | tekenset: het eigen font, omgekeerd |
@@ -257,7 +260,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 python3 tools/maakkunst.py                        # alle beelden (± 1 minuut); of alleen: ... kust molen
 python3 tools/maakkunst.py sprites                # alleen de sprites en het font
 ./build.sh lumen.asm                              # build/lumen.prg + build/lumen.d64
-python3 tools/speeltest.py                        # titel, snijden, claimen, lont
+python3 tools/speeltest.py                        # titel, twee vakken, lont (precieze stappen, vijanden stil)
 python3 tools/speeltest.py --scenario overgang    # level gehaald, level 2 van schijf, game over, titel
 python3 tools/speeltest.py --scenario groot       # meet een grote vulling
 ECHTEDRIVE=1 python3 tools/speeltest.py           # met echte 1541-emulatie in plaats van de snelle drive
@@ -273,6 +276,20 @@ Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeeld
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+De hoek rechtsonder, en `standaard` op precieze stappen (6 dec 2026):
+
+- `is_rand` keek bij cel (79, 45) schuin rechtsonder naar `$9000`, toen het begin van de ringbuffer van
+  de vulling. Was die byte 0, dan telde die hoek als rand terwijl hij dat niet was. De ringbuffer begint
+  nu op `$9100` (1920 in plaats van 2048 celadressen) en `veld_init` zet `$9000` op `BEZET`, net als
+  `$80ff` voor (0, 0). Checker 0 fouten, assembler 0 fouten; het programma loopt tot `$4499`.
+- `standaard` stuurt niet meer op kloktijd maar met `stappen()`, met de kern stil en de vonken en de
+  jager uit; 5 van 5 controles goed. Twee vakken (204 en 266 cellen, samen 470), de lont kost een leven
+  en de speler staat daarna weer op (77, 45). De eerste vulling loopt 3228 cellen door de ringbuffer, dus
+  één keer rond: de schrijfwijzer eindigt op `$9b38`, precies waar hij hoort, en `$9000` is nog `BEZET`.
+- `groot` 2244 cellen in 55 beelden (gelijk), `spoor` (level 1) 8 van 8, `jager` 5 van 5
+  (`jager_na_claim` 13.639 cycli, `jager_zoek` 17,6 beelden), `overgang` helemaal door.
+- Echte 1541-emulatie, `alle`: L1–L8 byte voor byte gelijk, met de snellader.
 
 De jager over de rand, en de vreemde sprite bij het snijden (6 dec 2026):
 
@@ -394,11 +411,6 @@ Eerder:
   de naaste andere kleur (of wit, als dat dichter bij ligt), tot de lijn gesloten of gewist is. Dat
   valt 40 % minder op dan de witte punten van eerst, maar weg is het niet: een vakje heeft maar vier
   kleuren.
-- Scenario `standaard` stuurt op kloktijd en schiet daardoor flink door (zie hierboven); het zou net als
-  `spoor` en `jager` met `stappen()` (stoppen op `verplaats`) moeten werken.
 - De jager is alleen door de testdriver bespeeld. Of zijn snelheden per level (en een vonk minder) goed
   voelen, moet blijken als iemand het echt speelt.
-- `is_rand` kijkt bij cel (79, 45) schuin rechtsonder naar `$9000`, het begin van de ringbuffer van de
-  vulling. Is die byte toevallig 0, dan telt die hoek als rand terwijl hij dat niet is. Bij (0, 0) is dat
-  opgelost (`$80ff`); voor (79, 45) zou de ringbuffer een byte op moeten schuiven.
 - Ideeën: power-ups, sneller claimen (twee cellen per byte), highscore op disk.
