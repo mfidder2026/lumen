@@ -24,12 +24,18 @@
 .const SECOND = $ff93
 .const CIOUT  = $ffa8
 .const UNLSN  = $ffae
+.const TALK   = $ffb4
+.const TKSA   = $ff96
+.const ACPTR  = $ffa5
+.const UNTLK  = $ffab
 .label ST     = $90                        // KERNAL-status: bit 7 = apparaat niet aanwezig
 
 // snellader: de code in de 1541 staat op $0500 (zie onderaan)
 .const DRIVECODE = $0500
 .const D_BEZIG = %00001000                 // CLK laag
 .const D_KLAAR = %00000010                 // DATA laag
+.const MERK1 = $4c                         // merkteken aan het eind van de drivecode ("LU")
+.const MERK2 = $55
 .function paar(p) {                        // twee bits -> $1800 (een 0-bit = lijn laag trekken)
         .var v = 0
         .if ((p & 2) == 0) .eval v = v | %00000010
@@ -60,12 +66,7 @@ laad_schijf: {
         jsr melding_aan
         lda #$36                           // KERNAL + I/O aan, BASIC uit
         sta $01
-        ldx $ba                            // het apparaat waarvan het spel kwam
-        cpx #8
-        bcs apparaat
-        ldx #8
-apparaat:
-        stx drive
+        jsr kies_drive
         jsr snel_laden                     // A = 0 gelukt, 1 mislukt, 2 probeer de KERNAL
         cmp #2
         bne klaar
@@ -107,6 +108,32 @@ klaar:  sta laadfout
 naam:   .byte $4c, $31                     // "L1" in PETSCII
 drive:  .byte 8
 
+// het apparaat waarvan het spel kwam ($ba), anders 8
+kies_drive: {
+        ldx $ba
+        cpx #8
+        bcs apparaat
+        ldx #8
+apparaat:
+        stx drive
+        rts
+}
+
+// Bij het opstarten (beeld en interrupts uit): de drivecode alvast naar de 1541 en de tabel met spoor en
+// sector van L1..L8 ophalen, terwijl de motor van het laden van LUMEN nog draait. Level 1 laadt dan net
+// zo snel als de rest. Lukt het niet, dan probeert laad_schijf het gewoon opnieuw (of de KERNAL).
+schijf_voorbereiden: {
+        lda #0                             // cijfer 0: alleen de tabel, geen bestand
+        sta naam + 1
+        lda #$36
+        sta $01
+        jsr kies_drive
+        jsr snel_laden
+        lda #$35
+        sta $01
+        rts
+}
+
 // ---- snellader: C64-kant ----------------------------------------------------------------------
 .const ATN_AAN = %00001000                 // $dd00: ATN laag; VIC-bank 3 (bit 0-1 = 0); CLK/DATA los
 .const ATN_UIT = %00000000
@@ -115,15 +142,51 @@ drive:  .byte 8
 
 // Uit: A = 0 gelukt, 1 mislukt (niet nog eens met de KERNAL proberen), 2 laat de KERNAL het doen.
 // Verwacht $01 = $36 en laat het zo achter.
+//
+// De eerste keer gaat de hele drivecode naar de 1541 en zoekt die het bestand in de directory; hij stuurt
+// dan ook spoor en sector van L1..L8 mee (ts_tabel). Daarna blijft de code in de 1541 staan: het spel
+// kijkt met M-R of het merkteken er nog is en stuurt alleen het cijfer, spoor en sector (3 bytes). De
+// 1541 slaat dan de directory over: geen reis van de kop naar spoor 18 en terug.
 snel_laden: {
         lda geensnel
         beq proberen
         lda #2
         rts
 proberen:
-        lda naam + 1                       // het levelcijfer in de drivecode
-        sta drivecode + [d_naam + 1 - DRIVECODE]
-        jsr drive_upload
+#if METING
+        lda $dc0e                          // TOD op 50 Hz (PAL) en vanaf 0 laten lopen
+        ora #$80
+        sta $dc0e
+        lda #0
+        sta $dc0b
+        sta $dc0a
+        sta $dc09
+        sta $dc08                          // tienden schrijven start de klok
+#endif
+        Stempel(0)
+        lda naam + 1                       // het cijfer (0 = alleen de tabel), en spoor/sector als we
+        sta drivecode + [d_cijfer - DRIVECODE]  // die al weten (anders spoor 0: de directory)
+        ldx #0
+        ldy #0
+        sec
+        sbc #$31
+        bcc param
+        asl
+        tax
+        ldy ts_tabel + 1, x
+        lda ts_tabel, x
+        tax
+param:  stx drivecode + [d_spoor - DRIVECODE]
+        sty drivecode + [d_sec - DRIVECODE]
+        lda drive_bekend                   // staat onze code nog in de 1541?
+        beq heel
+        jsr drive_merk
+        bcs heel
+        jsr drive_param                    // ja: alleen de drie bytes en starten
+        jmp verstuurd
+heel:   jsr drive_upload
+verstuurd:
+        Stempel(1)
         bcc gestart
         lda #2                             // geen apparaat: de KERNAL zal het ook niet vinden
         rts
@@ -138,6 +201,7 @@ gestart:
         lda #BUS_BEZIG                     // draait de drivecode? die meldt zich meteen als bezig
         ldx #1
         jsr wacht_bus
+        Stempel(2)
         bcc welsnel
         inc geensnel                       // geen 1541: voortaan meteen de KERNAL
         lda #2
@@ -157,11 +221,32 @@ sector: lda #BUS_KLAAR
         bcc gereed
         lda #1                             // de 1541 bleef bezig: niet ook nog de KERNAL erop loslaten
         jmp terug
-gereed: jsr ontvang                        // status: 0 = goed, $ff = bestand niet gevonden of leesfout
-        cmp #0
-        beq goed
+gereed:
+#if METING
+        lda eerste                         // alleen de eerste sector
+        cmp #4
+        bne nietmeten
+        Stempel(3)
+nietmeten:
+#endif
+        jsr ontvang                        // status: 0 = sector, 1 = tabel, $ff = niet gevonden/leesfout
+        cmp #1
+        bcc goed
+        beq tabel
         lda #2                             // de drivecode is al gestopt: de KERNAL mag het proberen
         jmp terug
+tabel:  ldy #0                             // spoor en sector van L1..L8 (0 = niet op de schijf)
+tbyte:  jsr ontvang
+        sta ts_tabel, y
+        iny
+        cpy #16
+        bne tbyte
+        ldx #100                           // de 1541 laat na de laatste byte nog 150 cycli het laatste
+wacht:  dex                                // bitpaar staan (dat kan op 'klaar' lijken): eerst 500 cycli
+        bne wacht                          // wachten tot hij weer 'bezig' meldt
+        lda naam + 1
+        beq terug                          // alleen de tabel: klaar (A = 0)
+        jmp sector
 goed:   ldy #0
 blok:   jsr ontvang
         sta SEKTORBUF, y
@@ -202,11 +287,20 @@ gekopieerd:
         inc zp_dst + 1
 volgende:
         lda SEKTORBUF                      // spoor van de volgende sector; 0 = dit was de laatste
-        bne sector
+        beq laatste
+        jmp sector
+laatste:
         lda overloop
         beq terug                          // A = 0: gelukt
         lda #1
-terug:  ldx ddbewaar
+terug:  Stempel(4)
+        ldx #0                             // alleen na een geslaagde snelle lading staat onze code er
+        cmp #0                             // zeker nog (de KERNAL gebruikt de buffers van de 1541 zelf)
+        bne onbekend
+        inx
+onbekend:
+        stx drive_bekend
+        ldx ddbewaar
         stx $dd00
         ldx #$36
         stx $01
@@ -216,6 +310,26 @@ eerste:   .byte 0
 einde:    .byte 0
 overloop: .byte 0
 ddbewaar: .byte 0
+drive_bekend: .byte 0                      // 1 = onze drivecode staat nog in de 1541
+ts_tabel: .fill 16, 0                      // spoor, sector van L1..L8; komt van de 1541 bij de eerste keer
+
+// meten (bouwen met -define METING): TOD-seconden en -tienden op vijf momenten van snel_laden;
+// tools/speeltest.py --scenario alle laat ze zien
+.macro Stempel(n) {
+#if METING
+        php
+        pha
+        lda $dc09
+        sta meting + n * 2
+        lda $dc08
+        sta meting + n * 2 + 1
+        pla
+        plp
+#endif
+}
+#if METING
+meting:   .fill 10, 0
+#endif
 
 // A = busstand ($dd00 & $c0) om op te wachten, X = maximaal aantal seconden. C = 1: niet gezien.
 wacht_bus: {
@@ -303,7 +417,8 @@ ontvang: {
         rts
 }
 
-// De drivecode in blokken van 32 bytes naar de 1541 (M-W) en starten (M-E). C = 1: geen apparaat.
+// De drivecode (tot d_upload) in blokken van 32 bytes naar de 1541 (M-W) en starten (M-E).
+// C = 1: geen apparaat.
 drive_upload: {
         lda #<drivecode
         sta zp_src
@@ -313,28 +428,26 @@ drive_upload: {
         sta zp_kk
         lda #>DRIVECODE
         sta zp_kk + 1
-        lda #floor([d_eindcode - DRIVECODE + 31] / 32)   // blokken van 32 bytes
-        sta tmp3
-blok:   jsr kanaal15
+        lda #<[d_upload - DRIVECODE]       // nog te sturen
+        sta rest
+        lda #>[d_upload - DRIVECODE]
+        sta rest + 1
+blok:   lda #32                            // blokken van 32, het laatste korter
+        ldx rest + 1
+        bne vol
+        cmp rest
+        bcc vol
+        lda rest
+vol:    sta tmp3
+        jsr drive_mw
         bcs uit
-        lda #$57                           // "M-W" adres, aantal, data
-        jsr mwme
-        lda zp_kk
-        jsr CIOUT
-        lda zp_kk + 1
-        jsr CIOUT
-        lda #32
-        jsr CIOUT
-        lda #0
-        sta tmp2
-byte:   ldy tmp2
-        lda (zp_src), y
-        jsr CIOUT
-        inc tmp2
-        lda tmp2
-        cmp #32
-        bne byte
-        jsr UNLSN
+        lda rest
+        sec
+        sbc tmp3
+        sta rest
+        bcs geenleen
+        dec rest + 1
+geenleen:
         lda zp_src
         clc
         adc #32
@@ -347,8 +460,60 @@ src:    lda zp_kk
         sta zp_kk
         bcc dst
         inc zp_kk + 1
-dst:    dec tmp3
+dst:    lda rest
+        ora rest + 1
         bne blok
+        jmp drive_start
+uit:    rts
+rest:   .word 0
+}
+
+// De code staat al in de 1541: alleen cijfer, spoor en sector erin zetten en starten. C = 1: mislukt.
+drive_param: {
+        lda #<[drivecode + d_cijfer - DRIVECODE]
+        sta zp_src
+        lda #>[drivecode + d_cijfer - DRIVECODE]
+        sta zp_src + 1
+        lda #<d_cijfer
+        sta zp_kk
+        lda #>d_cijfer
+        sta zp_kk + 1
+        lda #3
+        sta tmp3
+        jsr drive_mw
+        bcs uit
+        jmp drive_start
+uit:    rts
+}
+
+// M-W: tmp3 bytes van (zp_src) naar zp_kk in de 1541. C = 1: geen apparaat.
+drive_mw: {
+        jsr kanaal15
+        bcs uit
+        lda #$57                           // "M-W" adres, aantal, data
+        jsr mwme
+        lda zp_kk
+        jsr CIOUT
+        lda zp_kk + 1
+        jsr CIOUT
+        lda tmp3
+        jsr CIOUT
+        lda #0
+        sta tmp2
+byte:   ldy tmp2
+        lda (zp_src), y
+        jsr CIOUT
+        inc tmp2
+        lda tmp2
+        cmp tmp3
+        bne byte
+        jsr UNLSN
+        clc
+uit:    rts
+}
+
+// M-E: de drivecode starten. C = 1: geen apparaat.
+drive_start: {
         jsr kanaal15
         bcs uit
         lda #$45                           // "M-E" adres
@@ -360,6 +525,41 @@ dst:    dec tmp3
         jsr UNLSN
         clc
 uit:    rts
+}
+
+// Staat onze drivecode nog in de 1541? M-R van het merkteken (2 bytes). C = 0: ja.
+drive_merk: {
+        jsr kanaal15
+        bcs uit
+        lda #$52                           // "M-R" adres, aantal
+        jsr mwme
+        lda #<d_merk
+        jsr CIOUT
+        lda #>d_merk
+        jsr CIOUT
+        lda #2
+        jsr CIOUT
+        jsr UNLSN
+        lda drive
+        jsr TALK
+        lda #$6f
+        jsr TKSA
+        jsr ACPTR
+        sta tmp
+        jsr ACPTR
+        sta tmp2
+        jsr UNTLK
+        lda tmp
+        cmp #MERK1
+        bne nee
+        lda tmp2
+        cmp #MERK2
+        bne nee
+        clc
+        rts
+nee:    sec
+uit:    rts
+}
 
 mwme:   pha                                // "M-" en dan A (PETSCII)
         lda #$4d
@@ -368,7 +568,6 @@ mwme:   pha                                // "M-" en dan A (PETSCII)
         jsr CIOUT
         pla
         jmp CIOUT
-}
 
 // LISTEN + SECOND 15 (het commandokanaal). C = 1: er antwoordt niemand.
 kanaal15: {
@@ -402,29 +601,55 @@ d_start:
         sta $180e
         lda #D_BEZIG
         sta $1800
-        lda #18                            // de directory: spoor 18, sector 1
+        lda d_spoor                        // weet de C64 al waar het bestand begint?
+        beq d_zoek
+        sta $06
+        lda d_sec
+        sta $07
+        jsr d_lees
+        bcs d_zoek
+        lda $0302                          // begint daar wel een levelbestand (laadadres)? anders
+        cmp #<LAADBUF                      // toch de directory (bijvoorbeeld een andere diskette)
+        bne d_zoek
+        lda $0303
+        cmp #>LAADBUF
+        bne d_zoek
+        jmp d_heeft                        // de eerste sector staat al in de buffer
+
+// de hele directory doorlopen: spoor/sector van elk bestand "L1".."L8" in d_tabel
+d_zoek: ldx #15
+        lda #0
+d_wis:  sta d_tabel, x
+        dex
+        bpl d_wis
+        lda #18                            // spoor 18, sector 1
         sta $06
         lda #1
         sta $07
 d_dir:  jsr d_lees
-        bcs d_fout
+        bcc d_gelezen
+        jmp d_fout
+d_gelezen:
         ldx #0
 d_item: lda $0302, x                       // bestandstype 0 = leeg
         beq d_verder
         lda $0305, x
-        cmp d_naam
+        cmp #$4c                           // "L"
         bne d_verder
-        lda $0306, x
-        cmp d_naam + 1
-        bne d_verder
-        lda $0307, x
+        lda $0307, x                       // de naam is twee tekens lang
         cmp #$a0
         bne d_verder
-        lda $0303, x                       // gevonden: de eerste sector
-        sta $06
+        lda $0306, x                       // "1".."8" -> 0..7
+        sec
+        sbc #$31
+        cmp #8
+        bcs d_verder
+        asl
+        tay
+        lda $0303, x
+        sta d_tabel, y
         lda $0304, x
-        sta $07
-        jmp d_sector
+        sta d_tabel + 1, y
 d_verder:
         txa
         clc
@@ -432,17 +657,45 @@ d_verder:
         tax
         bne d_item
         lda $0300                          // volgende directorysector
-        beq d_fout
+        beq d_gezocht
         sta $06
         lda $0301
         sta $07
         jmp d_dir
+d_gezocht:
+        lda #D_KLAAR                       // de tabel naar de C64 (status 1 + 16 bytes)
+        sta $1800
+        lda #1
+        jsr d_stuur
+        ldx #0
+d_tab:  lda d_tabel, x
+        jsr d_stuur
+        inx
+        cpx #16
+        bne d_tab
+        jsr d_pauze
+        lda #D_BEZIG
+        sta $1800
+        lda d_cijfer                       // en ons eigen bestand (cijfer 0: alleen de tabel)
+        bne d_eigen
+        jmp d_eind
+d_eigen:
+        sec
+        sbc #$31
+        asl
+        tax
+        lda d_tabel, x
+        beq d_fout
+        sta $06
+        lda d_tabel + 1, x
+        sta $07
 d_sector:
         jsr d_lees
         bcs d_fout
+d_heeft:
         lda #D_KLAAR
         sta $1800
-        lda #0                             // status: goed
+        lda #0                             // status: een sector
         jsr d_stuur
         ldx #0
 d_data: lda $0300, x
@@ -471,7 +724,7 @@ d_eind: jsr d_pauze
         ora #$80
         sta $180e
         cli
-        rts                                // terug naar de DOS
+        rts                                // terug naar de DOS; de code blijft staan voor de volgende keer
 
 // na de laatste byte: de C64 leest het laatste paar uiterlijk ~80 cycli na zijn ATN-wissel (badline,
 // NMI); pas daarna mag de bus iets anders laten zien
@@ -481,22 +734,34 @@ d_p:    dey
         bne d_p
         rts
 
-// sector ($06/$07) naar buffer 0 ($0300) met een job; de controller doet het werk in de IRQ
+// sector ($06/$07) naar buffer 0 ($0300) met een job; de controller doet het werk in de IRQ.
+// Mislukt het, dan eerst een zoekjob: die leest de ID van de schijf uit een sectorkop ($16/$17) en die
+// wordt de verwachte ID ($12/$13). Na een reset van de 1541 staat daar 0 en weigert hij elke sector.
 d_lees: lda #5
         sta d_poging
 d_opnieuw:
         lda #$80                           // job: lezen
-        sta $00
+        jsr d_job
+        cmp #2                             // 1 = goed
+        bcc d_ok
+        lda #$b0                           // job: zoeken (spoor $06)
+        jsr d_job
+        lda $16
+        sta $12
+        lda $17
+        sta $13
+        dec d_poging
+        bne d_opnieuw
+        sec
+d_ok:   rts                                // C = 1: fout
+
+d_job:  sta $00
         cli
 d_wacht:
         lda $00
         bmi d_wacht
         sei
-        cmp #2                             // 1 = goed
-        bcc d_ok
-        dec d_poging
-        bne d_opnieuw
-d_ok:   rts                                // C = 1: fout
+        rts
 
 // A naar de C64: per ATN-wissel twee bits; ATNA volgt ATN (aan bij wissel 1 en 3)
 d_stuur:
@@ -529,12 +794,23 @@ d_w4:   bit $1800
 
 d_paara:  .fill 16, paar(i & 3) | %00010000
 d_paarb:  .fill 16, paar((i >> 2) & 3)
-d_naam:   .byte $4c, $31                   // "L1": het cijfer zet de C64 erin
+d_cijfer: .byte $31                        // parameters van de C64 (M-W, drie bytes achter elkaar):
+d_spoor:  .byte 0                          //   het levelcijfer en spoor/sector van het bestand
+d_sec:    .byte 0                          //   (spoor 0 = onbekend: zoek in de directory)
+d_merk:   .byte MERK1, MERK2               // M-R kijkt hiernaar: staat de code er nog?
+d_upload:                                  // tot hier gaat het naar de 1541; de rest zijn variabelen
+d_tabel:  .fill 16, 0
 d_ier:    .byte 0
 d_poging: .byte 0
 d_eindcode:
 }
-.errorif d_eindcode > $0700 - 31, "drivecode raakt de BAM-buffer ($0700)"
+.errorif d_spoor != d_cijfer + 1 || d_sec != d_cijfer + 2, "drive_param stuurt d_cijfer..d_sec in één keer"
+// de snellader controleert het laadadres van de levelbestanden en slaat het daarna over
+.for (var n = 1; n <= 8; n++) {
+        .var lv = LoadBinary("data/lumen/l" + n + ".prg")
+        .errorif [lv.uget(0) | [lv.uget(1) << 8]] != LAADBUF, "L" + n + " heeft niet LAADBUF als laadadres"
+}
+.errorif d_eindcode > $0700, "drivecode raakt de BAM-buffer ($0700)"
 
 // ---- de melding tijdens het laden --------------------------------------------------------------
 // In multicolor-bitmap is een beeldpunt twee keer zo breed, dus elke letter van het font wordt twee

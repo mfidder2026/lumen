@@ -104,6 +104,7 @@ spr:    lda sprdata, x
         sta rnd
         lda #$5a
         sta rnd + 1
+        jsr schijf_voorbereiden            // drivecode en spoor/sector van de levels, nu de motor nog draait
         jsr geluid_init
         jsr beeld_uit
         lda #D018_BITMAP

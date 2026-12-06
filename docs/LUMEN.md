@@ -73,7 +73,7 @@ op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de t
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$3bf3` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$3d95` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
@@ -96,8 +96,9 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
 
 - `laad_schijf` (`src/schijf.asm`): muziek stil, raster-IRQ en sprites uit, `$01 = $36` (KERNAL aan, BASIC
   blijft uit zodat `$a000` RAM blijft), dan eerst de snellader, anders `SETLFS`/`SETNAM`/`LOAD` van het
-  apparaat waar het spel vandaan kwam (`$ba`, anders 8), daarna alles terug. Lukt het niet (`laadfout` = 1),
-  dan speel je dat level op het titelbeeld.
+  apparaat waar het spel vandaan kwam (`$ba`, anders 8), daarna alles terug. Lukt het laden niet
+  (`laadfout` = 1), dan speel je dat level op het titelbeeld. Bij het opstarten zet
+  `schijf_voorbereiden` de snellader alvast klaar (zie hieronder).
 - Tijdens het laden blijft het vorige beeld staan (titel of het net gehaalde level) met onderin
   `LOADING LEVEL n`. Een raster-split kan dan niet (de KERNAL houdt interrupts tegen, en de snellader
   telt cycli), dus het hele scherm is even multicolor-bitmap en de melding staat groot in bitmaprij 23–24
@@ -107,27 +108,42 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
 
 ### De snellader
 
-1. De C64 stuurt 288 bytes drivecode met `M-W` (blokken van 32) naar `$0500` in de 1541 en start die met
-   `M-E` (nog via de KERNAL). Het levelcijfer staat in de code.
-2. De drivecode zet de ATN-interrupt van VIA1 uit, meldt *bezig* (CLK laag), zoekt `Ln` in de directory en
-   leest de sectoren met de jobqueue van de DOS (buffer `$0300`, tot vijf pogingen).
-3. Per sector: *klaar* (DATA laag), een statusbyte (0 goed, `$ff` = niet gevonden of leesfout) en de 256
-   bytes. Elke byte gaat in vier keer twee bits over DATA en CLK; de C64 geeft de maat met ATN. De 1541
-   zet ATNA bij elke schrijfactie gelijk aan de ATN-stand (anders trekt hij DATA zelf laag) en antwoordt
-   uiterlijk 13 cycli na een wissel; de C64 leest pas na 20 cycli. Badlines maken de C64 alleen trager,
-   dus het scherm mag aan blijven. Na de laatste byte wacht de 1541 150 cycli voor hij weer *bezig*
-   meldt: de C64 moet het laatste bitpaar nog kunnen lezen (een badline of NMI kan dat ~80 cycli
-   uitstellen). Zonder die pauze ging 1 op de ~5000 bytes mis, telkens de laatste van een sector.
-4. De C64 schrijft altijd naar `LAADBUF` en nooit voorbij `$79ff`; na de laatste sector geeft de
-   drivecode de bus vrij en keert terug naar de DOS.
+1. **Bij het opstarten** (`schijf_voorbereiden`, beeld en interrupts nog uit) stuurt de C64 de drivecode
+   (400 bytes, `M-W` in blokken van 32) naar `$0500` in de 1541 en start die met `M-E`, nog via de
+   KERNAL. Die code leest de hele directory en stuurt spoor en sector van `L1`..`L8` terug (`ts_tabel`).
+   De motor draait dan nog van het laden van LUMEN; het scherm blijft ~1,5 s langer zwart.
+2. **Bij elk level** kijkt de C64 met `M-R` of het merkteken aan het eind van de drivecode er nog staat
+   (`drive_merk`) en stuurt dan alleen het levelcijfer, spoor en sector (3 bytes, `drive_param`) en `M-E`:
+   samen minder dan 0,1 s. `drive_bekend` is alleen 1 na een geslaagde snelle lading; na een terugval op
+   de KERNAL (die gebruikt de buffers van de 1541 zelf) of als het merkteken weg is (de 1541 is gereset),
+   gaat de hele code opnieuw.
+3. De drivecode zet de ATN-interrupt van VIA1 uit, meldt *bezig* (CLK laag) en leest meteen de eerste
+   sector op het spoor en de sector van de C64 (jobqueue van de DOS, buffer `$0300`, tot vijf pogingen).
+   Is het spoor 0, of staat daar geen levelbestand (laadadres niet `$5000`, bijvoorbeeld een andere
+   diskette), dan zoekt hij toch in de directory en stuurt een nieuwe tabel mee. Mislukt een sector, dan
+   leest eerst een zoekjob (`$B0`) de ID van de schijf uit een sectorkop en neemt de 1541 die over
+   (`$16/$17` → `$12/$13`): na een reset van de 1541 staat daar 0 en weigert hij elke sector.
+4. Per blok: *klaar* (DATA laag) en een statusbyte: 0 = er volgt een sector (256 bytes), 1 = de tabel
+   (16 bytes), `$ff` = niet gevonden of leesfout. Elke byte gaat in vier keer twee bits over DATA en CLK;
+   de C64 geeft de maat met ATN. De 1541 zet ATNA bij elke schrijfactie gelijk aan de ATN-stand (anders
+   trekt hij DATA zelf laag) en antwoordt uiterlijk 13 cycli na een wissel; de C64 leest pas na 20 cycli.
+   Badlines maken de C64 alleen trager, dus het scherm mag aan blijven. Na de laatste byte wacht de 1541
+   150 cycli voor hij weer *bezig* meldt: de C64 moet het laatste bitpaar nog kunnen lezen (een badline of
+   NMI kan dat ~80 cycli uitstellen). Zonder die pauze ging 1 op de ~5000 bytes mis, telkens de laatste
+   van een sector. Na de tabel wacht de C64 zelf 500 cycli: dat laatste bitpaar kan op *klaar* lijken.
+5. De C64 schrijft altijd naar `LAADBUF` en nooit voorbij `$79ff`; na de laatste sector geeft de
+   drivecode de bus vrij en keert terug naar de DOS. De code blijft in buffer 2 en 3 staan voor het
+   volgende level.
 - **Terugval:** meldt de drive zich niet binnen een seconde als bezig (geen 1541, of VICE zonder echte
-  drive-emulatie), dan laadt de KERNAL; `geensnel` onthoudt dat voor de volgende levels. Status `$ff`
+  drive-emulatie), dan laadt de KERNAL; `geensnel` onthoudt dat (al vanaf het opstarten). Status `$ff`
   → ook de KERNAL. Blijft de 1541 langer dan 6 s bezig, dan geeft het spel het op (`laadfout`).
 - **Interleave 12:** lezen, overdragen (~40 ms) en de volgende job duren samen iets langer dan 10
   sectoren; met de gewone interleave 10 kostte elke sector een extra omwenteling. De levels staan daarom
   met `interleave=12` op de diskette.
-- **Meting (VICE 3.10, echte 1541-emulatie):** 4,0–5,7 s per level (was ongeveer 15 s). Daarvan zit
-  ~2,6 s vóór de eerste sector: motor op toeren (~0,9 s), de kop naar spoor 18 voor de directory en terug.
+- **Meting (VICE 3.10, echte 1541-emulatie):** 2,3–3,5 s per level, ook level 1 (eerst 4,0–5,7 s, met de
+  KERNAL ongeveer 15 s). Daarvan zit ~1,1 s vóór de eerste sector, vrijwel alleen de motor die op toeren
+  komt; daarna ~0,12 s per sector. Bouwen met `./build.sh lumen.asm -define METING` zet vijf
+  TOD-stempels in `snel_laden`; `--scenario alle` laat ze zien (upload, bezig, eerste sector, klaar).
 
 ## De beelden
 
@@ -187,14 +203,28 @@ python3 tools/speeltest.py --scenario groot       # meet een grote vulling
 ECHTEDRIVE=1 python3 tools/speeltest.py           # met echte 1541-emulatie in plaats van de snelle drive
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario laden   # laadtijd level 1, laadbuffer byte voor byte
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario alle    # alle acht levels achter elkaar laden en vergelijken
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario terugval   # verkeerde plek in de tabel, 1541 gereset
+./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ```
 
 Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeelden niet).
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
-## Getest (5 dec 2026, VICE 3.10)
+## Getest (VICE 3.10)
 
-Snellader, eigen font, pijltjestoetsen:
+Snellader zonder directory en zonder opnieuw uploaden (6 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten (ook met `-define METING`).
+- Echte 1541-emulatie, scenario `alle`: L1–L8 elk byte voor byte gelijk aan het bestand, 2,3–3,5 s per
+  level (gemeten met de TOD-stempels: 2,5–3,6 s), `drive_bekend` 1 na het opstarten. Het opstarten zelf
+  duurt 1,5 s langer.
+- Scenario `terugval`: L2 met een verkeerde plek in de tabel (18/0) → de 1541 zoekt zelf, het level klopt
+  (3,9 s); 1541 gereset vóór L3 → het merkteken is weg, de hele code gaat opnieuw, de schijf-ID wordt
+  hersteld, het level klopt (3,8 s); L4 daarna weer via de korte weg (2,5 s).
+- Virtuele drive: `geensnel` 1 al bij het opstarten, level 1 met de KERNAL, laadbuffer klopt.
+  Standaardscenario verder ongewijzigd.
+
+Snellader, eigen font, pijltjestoetsen (5 dec 2026):
 
 - Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten.
 - Echte 1541-emulatie, scenario `alle`: L1–L8 elk byte voor byte gelijk aan het bestand, 4,0–5,7 s per
@@ -236,8 +266,8 @@ Eerder:
   C64 heeft maar één SHIFT voor beide cursortoetsen.
 - Niet op echte hardware of NTSC getest; de snellader niet op een echte 1541 of op een 1571/SD2IEC
   (die laatste vallen terug op de KERNAL, mits ze zich niet als bezig melden).
-- Laden kan nog ~1 s sneller zonder de directory: spoor en sector van L1..L8 na het bouwen in het
-  programma zetten.
+- Van de ~2,5 s laden is ~1 s de motor die op toeren komt. Die zou al kunnen draaien als het spel de
+  1541 bij "level gehaald" alvast een zoekjob geeft; niet gedaan.
 - Waar de snijlijn door een vakje loopt, worden al onthulde beeldpunten met code `%11` in dat vakje even
   wit, tot de lijn gesloten of gewist is. De omzetter kiest het kleur-RAM nu zo dat dit minder opvalt
   (gemeten over de acht levels 1–18 % minder), maar weg is het niet.
