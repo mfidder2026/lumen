@@ -527,8 +527,134 @@ drive_start: {
 uit:    rts
 }
 
+// Bij "level gehaald" (motor_vooruit in lumen.asm): de motor van de 1541 alvast laten aanlopen en de kop
+// op het spoor van het volgende level zetten (X = level 0..7). Het laden slaat dan de ~1 s aanloop over;
+// de 1541 laat de motor na een job nog ~3,8 s draaien. Staat onze drivecode niet (meer) in de 1541, dan
+// gebeurt er niets (en laadt laad_schijf straks de hele code opnieuw). Alleen met de raster-IRQ aan.
+//
+// Het beeld en de muziek lopen door. De KERNAL houdt tijdens elke byte interrupts tegen en wacht soms
+// ook met interrupts uit op de 1541; een raster-IRQ die dan valt, komt te laat en de HUD hapert. Daarom
+// drie korte stappen (M-R vragen, het antwoord lezen, M-E), elk net na de IRQ, zodat elke stap klaar is
+// voor de volgende IRQ (een kleine 19 ms later). Valt er toch een IRQ in een stap, dan komt hij via de
+// ROM en $0314 bij kirq en loopt hij gewoon, alleen wat later.
+schijf_vooruit: {
+        lda drive_bekend
+        beq klaar
+        txa
+        asl
+        tax
+        lda ts_tabel, x
+        sta spoor
+        sei
+        lda #<kirq
+        sta $0314
+        lda #>kirq
+        sta $0315
+        lda #<nmi
+        sta $0318
+        lda #>nmi
+        sta $0319
+        cli
+#if METING
+        lda #0
+        ldx #6
+mwis:   sta vmeting, x                     // rasterlijnen per stap en het aantal IRQ's via de KERNAL
+        dex
+        bpl mwis
+#endif
+        ldx #0
+        ldy #<merk_vraag
+        lda #>merk_vraag
+        jsr kernal_stap
+        bcs weg
+        ldx #2
+        ldy #<merk_antwoord
+        lda #>merk_antwoord
+        jsr kernal_stap
+        bcs weg
+        ldx #4
+        ldy #<motor_me
+        lda #>motor_me
+        jsr kernal_stap
+        bcc klaar
+weg:    lda #0                             // de code is weg (1541 gereset of uit)
+        sta drive_bekend
+klaar:  rts
+
+motor_me:                                  // "M-E" d_motor, spoor
+        jsr kanaal15
+        bcs uit
+        lda #$45
+        jsr mwme
+        lda #<d_motor
+        jsr CIOUT
+        lda #>d_motor
+        jsr CIOUT
+        lda spoor
+        jsr CIOUT
+        jsr UNLSN
+        clc
+uit:    rts
+spoor:  .byte 0
+}
+
+// Eén stap met de KERNAL (routine A/Y = hoog/laag), net na de raster-IRQ. C komt uit de routine.
+kernal_stap: {
+        sty doe + 1
+        sta doe + 2
+        lda frame
+w:      cmp frame
+        beq w
+        sei
+#if METING
+        stx stapnr
+        lda $d012
+        sta vmeting, x                     // rasterlijn bij begin en eind (X = 0, 2, 4)
+#endif
+        lda #$36
+        sta $01
+doe:    jsr $ffff
+        sei                                // (de KERNAL zet interrupts weer aan)
+#if METING
+        ldx stapnr
+        lda $d012
+        sta vmeting + 1, x
+#endif
+        lda #$35
+        sta $01
+        cli
+        rts
+}
+#if METING
+vmeting: .fill 7, 0                        // per stap rasterlijn begin en eind; IRQ's via de KERNAL
+stapnr:  .byte 0
+#endif
+
+// de raster-IRQ terwijl de KERNAL aan staat: de ROM heeft A, X en Y al bewaard en springt via $0314
+// hierheen. Een nagemaakt terugkeeradres laat de rti van irq bij kterug uitkomen; de KERNAL-routine op
+// $ea81 haalt dan Y, X en A terug en doet de echte rti.
+kirq:
+#if METING
+        inc vmeting + 6
+#endif
+        lda #>kterug
+        pha
+        lda #<kterug
+        pha
+        php
+        jmp irq
+kterug: jmp $ea81
+
 // Staat onze drivecode nog in de 1541? M-R van het merkteken (2 bytes). C = 0: ja.
 drive_merk: {
+        jsr merk_vraag
+        bcs uit
+        jmp merk_antwoord
+uit:    rts
+}
+
+// M-R van het merkteken sturen. C = 1: geen apparaat.
+merk_vraag: {
         jsr kanaal15
         bcs uit
         lda #$52                           // "M-R" adres, aantal
@@ -540,6 +666,14 @@ drive_merk: {
         lda #2
         jsr CIOUT
         jsr UNLSN
+        clc
+uit:    rts
+}
+
+// het antwoord op M-R lezen en vergelijken. C = 0: het merkteken staat er.
+merk_antwoord: {
+        lda #0
+        sta ST
         lda drive
         jsr TALK
         lda #$6f
@@ -558,7 +692,7 @@ drive_merk: {
         clc
         rts
 nee:    sec
-uit:    rts
+        rts
 }
 
 mwme:   pha                                // "M-" en dan A (PETSCII)
@@ -601,6 +735,10 @@ d_start:
         sta $180e
         lda #D_BEZIG
         sta $1800
+        cli                                // loopt de zoekjob van d_motor nog? eerst laten afmaken
+d_vrij: lda $00                            // (alleen de controller-IRQ loopt, ATN staat uit)
+        bmi d_vrij
+        sei
         lda d_spoor                        // weet de C64 al waar het bestand begint?
         beq d_zoek
         sta $06
@@ -725,6 +863,21 @@ d_eind: jsr d_pauze
         sta $180e
         cli
         rts                                // terug naar de DOS; de code blijft staan voor de volgende keer
+
+// tweede ingang (M-E d_motor, spoor): de motor alvast laten aanlopen. Het spoor staat achter het adres
+// in de commandobuffer van de DOS ($0200 = "M-E", lo, hi, spoor). Alleen een zoekjob in de wachtrij:
+// de controller zet de motor aan, wacht tot hij op toeren is en zet de kop op het spoor. We wachten er
+// niet op (de C64 gaat door met zijn beeld); d_start wacht wel tot de job klaar is.
+d_motor:
+        lda $0205
+        bne d_m1
+        lda #18                            // spoor onbekend: de directory
+d_m1:   sta $06
+        lda #0
+        sta $07
+        lda #$b0                           // job: zoeken
+        sta $00
+        rts
 
 // na de laatste byte: de C64 leest het laatste paar uiterlijk ~80 cycli na zijn ATN-wissel (badline,
 // NMI); pas daarna mag de bus iets anders laten zien

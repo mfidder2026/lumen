@@ -387,11 +387,26 @@ verder: lda #40
 }
 doodkleur: .byte WIT, GEEL, ORANJE, ROOD, PAARS, ROOD, ORANJE, GEEL
 
+// De 1541 alvast laten aanlopen voor het volgende level (zie schijf_vooruit): meteen bij "level gehaald",
+// zodat hij al draait als je de melding met vuur overslaat, en VOORUIT beelden voor het einde van de
+// melding nog eens. Zonder onze drivecode in de 1541 (KERNAL, andere drive) gebeurt er niets.
+.const VOORUIT = 60
+
+motor_vooruit: {
+        ldx level
+        inx
+        cpx #AANTAL_LEVELS
+        bcc zelfde
+        ldx #0
+zelfde: jmp schijf_vooruit
+}
+
 level_klaar: {
         lda #0
         sta $d015
         ldx #MZ_KLAAR
         jsr muziek_start
+        jsr motor_vooruit                  // de 1541 laat de motor na een job ~4 s draaien
         jsr onthul_wipe
         // bonus: 1000 punten per procent boven 75
         lda pct
@@ -418,9 +433,15 @@ geenleven:
         jsr hud_teken
         ldx tmp3
         jsr hud_bericht
-        lda #250
+        lda #250 - VOORUIT
         jsr wacht_n
-        jsr muziek_stop
+        lda druk                           // vuur: meteen laden (de motor draait nog van het begin)
+        and #$10
+        bne laden
+        jsr motor_vooruit                  // anders nog eens, want na ~4 s gaat hij uit
+        lda #VOORUIT
+        jsr wacht_n
+laden:  jsr muziek_stop
         // volgend level; na het laatste opnieuw, maar sneller
         inc level
         lda level

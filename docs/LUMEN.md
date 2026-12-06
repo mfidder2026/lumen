@@ -73,7 +73,7 @@ op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de t
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$3d95` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$3e6c` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
@@ -117,8 +117,8 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
    samen minder dan 0,1 s. `drive_bekend` is alleen 1 na een geslaagde snelle lading; na een terugval op
    de KERNAL (die gebruikt de buffers van de 1541 zelf) of als het merkteken weg is (de 1541 is gereset),
    gaat de hele code opnieuw.
-3. De drivecode zet de ATN-interrupt van VIA1 uit, meldt *bezig* (CLK laag) en leest meteen de eerste
-   sector op het spoor en de sector van de C64 (jobqueue van de DOS, buffer `$0300`, tot vijf pogingen).
+3. De drivecode zet de ATN-interrupt van VIA1 uit, meldt *bezig* (CLK laag), laat een zoekjob van
+   `d_motor` (zie 6) eerst afmaken en leest dan meteen de eerste sector op het spoor en de sector van de C64 (jobqueue van de DOS, buffer `$0300`, tot vijf pogingen).
    Is het spoor 0, of staat daar geen levelbestand (laadadres niet `$5000`, bijvoorbeeld een andere
    diskette), dan zoekt hij toch in de directory en stuurt een nieuwe tabel mee. Mislukt een sector, dan
    leest eerst een zoekjob (`$B0`) de ID van de schijf uit een sectorkop en neemt de 1541 die over
@@ -134,16 +134,31 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
 5. De C64 schrijft altijd naar `LAADBUF` en nooit voorbij `$79ff`; na de laatste sector geeft de
    drivecode de bus vrij en keert terug naar de DOS. De code blijft in buffer 2 en 3 staan voor het
    volgende level.
+6. **Motor alvast aan** (`schijf_vooruit`, bij "level gehaald"): de C64 stuurt `M-E d_motor` met het
+   spoor van het volgende level erachter; de drivecode leest dat uit de commandobuffer van de DOS
+   (`$0205`), zet een zoekjob (`$B0`) in de wachtrij en gaat meteen terug naar de DOS. De controller zet
+   de motor aan, wacht tot hij op toeren is en zet de kop op het spoor; daarna laat de 1541 de motor nog
+   ~3,8 s draaien. Het spel doet dit meteen bij "level gehaald" (dan draait de motor al als je de melding
+   met vuur overslaat) en nog eens 60 beelden voor het einde van de melding (`VOORUIT`). Staat de
+   drivecode er niet (meer), dan gebeurt er niets en zet `schijf_vooruit` `drive_bekend` op 0.
+   Beeld en muziek lopen intussen door. De KERNAL houdt tijdens elke byte interrupts tegen en wacht soms
+   met interrupts uit op de 1541. Daarom zijn het drie korte stappen (`kernal_stap`: M-R vragen, het
+   antwoord lezen, M-E), elk net na de raster-IRQ. Elke stap is ~50 rasterlijnen voor de volgende IRQ
+   klaar. Valt er toch een IRQ in een stap, dan komt die via de ROM en `$0314` bij `kirq` en loopt
+   gewoon, alleen later.
 - **Terugval:** meldt de drive zich niet binnen een seconde als bezig (geen 1541, of VICE zonder echte
   drive-emulatie), dan laadt de KERNAL; `geensnel` onthoudt dat (al vanaf het opstarten). Status `$ff`
   → ook de KERNAL. Blijft de 1541 langer dan 6 s bezig, dan geeft het spel het op (`laadfout`).
 - **Interleave 12:** lezen, overdragen (~40 ms) en de volgende job duren samen iets langer dan 10
   sectoren; met de gewone interleave 10 kostte elke sector een extra omwenteling. De levels staan daarom
   met `interleave=12` op de diskette.
-- **Meting (VICE 3.10, echte 1541-emulatie):** 2,3–3,5 s per level, ook level 1 (eerst 4,0–5,7 s, met de
-  KERNAL ongeveer 15 s). Daarvan zit ~1,1 s vóór de eerste sector, vrijwel alleen de motor die op toeren
-  komt; daarna ~0,12 s per sector. Bouwen met `./build.sh lumen.asm -define METING` zet vijf
-  TOD-stempels in `snel_laden`; `--scenario alle` laat ze zien (upload, bezig, eerste sector, klaar).
+- **Meting (VICE 3.10, echte 1541-emulatie):** level 2–8 laden in 1,4–2,4 s: de eerste sector is er na
+  0,1–0,3 s en daarna kost elke sector ~0,12 s. Zonder de vooraf gestarte motor was dat 2,3–3,5 s, met
+  ~1,1 s vóór de eerste sector; daarvoor 4,0–5,7 s, en met de KERNAL ongeveer 15 s. Level 1 vanaf de
+  titel duurt 2,8–3,1 s: de motor staat dan meestal stil.
+  Bouwen met `./build.sh lumen.asm -define METING` zet vijf TOD-stempels in `snel_laden` (upload, bezig,
+  eerste sector, klaar). Het zet ook per stap van `schijf_vooruit` de rasterlijn van begin en eind, plus
+  het aantal IRQ's dat via de KERNAL kwam. `--scenario alle` laat beide zien.
 
 ## De beelden
 
@@ -202,8 +217,8 @@ python3 tools/speeltest.py --scenario overgang    # level gehaald, level 2 van s
 python3 tools/speeltest.py --scenario groot       # meet een grote vulling
 ECHTEDRIVE=1 python3 tools/speeltest.py           # met echte 1541-emulatie in plaats van de snelle drive
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario laden   # laadtijd level 1, laadbuffer byte voor byte
-ECHTEDRIVE=1 python3 tools/speeltest.py --scenario alle    # alle acht levels achter elkaar laden en vergelijken
-ECHTEDRIVE=1 python3 tools/speeltest.py --scenario terugval   # verkeerde plek in de tabel, 1541 gereset
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario alle    # alle acht levels laden en vergelijken (melding om en om overgeslagen)
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario terugval   # verkeerde plek in de tabel, 1541 twee keer gereset
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ```
 
@@ -211,6 +226,22 @@ Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeeld
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+De 1541-motor alvast aan bij "level gehaald" (6 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten (ook met `-define METING`).
+- Na een lading laat de 1541 de motor nog ~190 beelden (3,8 s) draaien (gemeten aan `$1c00` bit 2).
+- Echte 1541-emulatie, scenario `alle`: L1–L8 byte voor byte gelijk, L2–L8 in 1,4–2,4 s (TOD: 1,5–2,7
+  s), eerste sector na 0,1–0,3 s (twee runs), zowel als de melding met vuur wordt overgeslagen als bij helemaal
+  uitzitten. De stappen van `schijf_vooruit` lopen van lijn ~254 tot uiterlijk lijn 184, dus geen
+  enkele IRQ via de KERNAL. In één blok (eerste opzet) duurde het 2,3 beelden en kwamen er 3 IRQ's te
+  laat (op lijn 2–4 in plaats van 234); daarom de drie stappen.
+- Scenario `terugval`: verkeerde plek → de 1541 zoekt zelf (3,2 s). 1541 gereset tijdens de melding →
+  hele code opnieuw (3,9 s). 1541 gereset voor de melding → `schijf_vooruit` vindt het merkteken niet en
+  zet `drive_bekend` op 0, en het laden stuurt de hele code (3,9 s). Daarna weer de korte weg (1,8 s).
+  5 van 5 goed.
+- Virtuele drive: `overgang` (vuur laadt meteen level 2) en `laden` (KERNAL, laadbuffer klopt);
+  `overgang` ook met echte 1541-emulatie; standaardscenario ongewijzigd.
 
 Snellader zonder directory en zonder opnieuw uploaden (6 dec 2026):
 
@@ -266,8 +297,9 @@ Eerder:
   C64 heeft maar één SHIFT voor beide cursortoetsen.
 - Niet op echte hardware of NTSC getest; de snellader niet op een echte 1541 of op een 1571/SD2IEC
   (die laatste vallen terug op de KERNAL, mits ze zich niet als bezig melden).
-- Van de ~2,5 s laden is ~1 s de motor die op toeren komt. Die zou al kunnen draaien als het spel de
-  1541 bij "level gehaald" alvast een zoekjob geeft; niet gedaan.
+- Level 1 vanaf de titel heeft nog de aanloop van de motor (~0,7 s): op het titelbeeld is niet te
+  voorspellen wanneer je vuur drukt. De stappen van `schijf_vooruit` zijn in VICE ~3 ms voor de volgende
+  raster-IRQ klaar; op een echte 1541 niet nagemeten.
 - Waar de snijlijn door een vakje loopt, worden al onthulde beeldpunten met code `%11` in dat vakje even
   wit, tot de lijn gesloten of gewist is. De omzetter kiest het kleur-RAM nu zo dat dit minder opvalt
   (gemeten over de acht levels 1–18 % minder), maar weg is het niet.

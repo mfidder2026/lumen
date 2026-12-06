@@ -220,7 +220,16 @@ def meting(spel):
         sec, tien = d.get(a + 2 * n, 0), d.get(a + 2 * n + 1, 0)
         t.append((sec >> 4) * 10 + (sec & 15) + (tien & 15) / 10)
     namen = ["upload", "bezig", "1e sector", "klaar"]
-    return "  meting: " + ", ".join(f"{nm} {(t[i + 1] - t[0]) % 60:.1f}" for i, nm in enumerate(namen))
+    uit = "  meting: " + ", ".join(f"{nm} {(t[i + 1] - t[0]) % 60:.1f}" for i, nm in enumerate(namen))
+    if "vmeting" in spel.sym:
+        # schijf_vooruit (bij "level gehaald"): drie KERNAL-stappen, elk net na de raster-IRQ (lijn ~251);
+        # rasterlijnen van begin en eind (laag byte), en hoeveel IRQ's in een stap vielen (via de KERNAL)
+        a = spel.sym["vmeting"]
+        v = c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a + 6:04x}"]))
+        v = [v.get(a + i, 0) for i in range(7)]
+        stappen = " ".join(f"{v[2 * i]}-{v[2 * i + 1]}" for i in range(3))
+        uit += f"; vooruit: stappen op lijn {stappen}, {v[6]} IRQ via KERNAL"
+    return uit
 
 
 def laden(spel):
@@ -309,15 +318,17 @@ def level_halen(spel, n):
 
 def alle(spel):
     """alle acht levels achter elkaar van de schijf: na elk laden de laadbuffer vergelijken met het
-    bestand, dan het level meteen halen en door naar het volgende"""
+    bestand, dan het level meteen halen en door naar het volgende. Om en om de melding "level gehaald"
+    met vuur overslaan of helemaal uitzitten (de 1541-motor wordt op twee momenten aangezet)."""
     spel.beelden(60)
     print(f"opstarten: {spel.lees('drive_bekend', 'geensnel')}{meting(spel)}")
     start_level(spel)
     goed = geladen(spel, 1)
     for n in range(2, AANTAL + 1):
         level_halen(spel, n)
-        start_level(spel)
-        goed += geladen(spel, n)
+        if n % 2:
+            start_level(spel)
+        goed += geladen(spel, n, " (vuur)" if n % 2 else " (gewacht)")
     print(f"{goed} van de {AANTAL} levels goed geladen")
     spel.beelden(100)
     spel.foto("laatste-level")
@@ -325,7 +336,8 @@ def alle(spel):
 
 def terugval(spel):
     """de snellader als er iets mis is (ECHTEDRIVE=1): een verkeerde plek in ts_tabel (de 1541 moet zelf
-    in de directory zoeken) en een reset van de 1541 tussen twee levels (code en schijf-ID weg)"""
+    in de directory zoeken), een reset van de 1541 tijdens de melding "level gehaald" (de motor is dan al
+    aangezet, daarna zijn code en schijf-ID weg) en een reset ervoor (schijf_vooruit vindt de code niet)"""
     spel.beelden(60)
     print(f"opstarten: {spel.lees('drive_bekend', 'geensnel')} tabel {ts_tabel(spel)}")
     start_level(spel)
@@ -339,11 +351,17 @@ def terugval(spel):
     spel.mon.run(["reset 8"])
     time.sleep(3)
     start_level(spel)
-    goed += geladen(spel, 3, " (1541 gereset)")
+    goed += geladen(spel, 3, " (1541 gereset tijdens de melding)")
+    spel.beelden(60)
+    spel.mon.run(["reset 8"])
+    time.sleep(3)
     level_halen(spel, 4)
+    print(f"   na schijf_vooruit: {spel.lees('drive_bekend')}")
+    goed += geladen(spel, 4, " (1541 gereset voor de melding, uitgezeten)")
+    level_halen(spel, 5)
     start_level(spel)
-    goed += geladen(spel, 4, " (gewoon)")
-    print(f"{goed} van de 4 levels goed geladen")
+    goed += geladen(spel, 5, " (gewoon)")
+    print(f"{goed} van de 5 levels goed geladen")
 
 
 AANTAL = 8
