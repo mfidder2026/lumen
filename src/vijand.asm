@@ -37,9 +37,9 @@ kernok: sta vij_snel
         lda aantalvonken, x
         clc
         adc ronde
-        cmp #5
+        cmp #NVIJ
         bcc aantok
-        lda #5
+        lda #NVIJ - 1
 aantok: sta tmp2
         ldx level
         lda vonksnel, x
@@ -439,8 +439,6 @@ sprites_init: {
         sta $d02b
         lda #ROZE
         sta $d02c
-        lda #LBLAUW
-        sta $d02d
         lda #ORANJE
         sta $d02e                          // lont
         lda #%00000010
@@ -540,9 +538,32 @@ s7laag: lda SPOORY, x
         adc #48
         sta $d00f
 geenlont:
+        lda jx                             // jager: op een cel, net als de speler
+        asl
+        asl
+        sta zp_t
+        lda #0
+        rol
+        sta zp_t + 1
+        lda zp_t
+        clc
+        adc #22
+        sta $d00c
+        lda zp_t + 1
+        adc #0
+        beq s6laag
+        lda msb
+        ora #%01000000
+        sta msb
+s6laag: lda jy
+        asl
+        asl
+        clc
+        adc #48
+        sta $d00d
         lda msb
         sta $d010
-        lda #%00000011                     // aan: speler, kern, levende vonken, lont
+        lda #%00000011                     // aan: speler, kern, levende vonken, lont, jager
         sta tmp
         ldx #1
 aan:    lda vij_aan, x
@@ -560,17 +581,23 @@ nietaan:
         ora #%10000000
         sta tmp
 geenlont2:
+        lda jag_aan
+        beq geenjager
+        lda tmp
+        ora #%01000000
+        sta tmp
+geenjager:
         lda tmp
         sta $d015
         // vormen
-        lda #PTR_SPELER
-        ldx tekent
+        ldy #PTR_SPELER                    // snijdend: om de 4 beelden de andere vorm (Y, want A test anim)
+        lda tekent
         beq spvorm
         lda anim
         and #4
         beq spvorm
-        lda #PTR_SPELER2
-spvorm: sta SCHERM + $3f8
+        ldy #PTR_SPELER2
+spvorm: sty SCHERM + $3f8
         lda anim
         lsr
         lsr
@@ -585,10 +612,23 @@ spvorm: sta SCHERM + $3f8
         and #1
         clc
         adc #PTR_VONK
-        ldx #4
+        ldx #NVIJ - 2
 vorm:   sta SCHERM + $3fa, x
         dex
         bpl vorm
+        lda anim
+        lsr
+        lsr
+        and #1
+        clc
+        adc #PTR_JAGER
+        sta SCHERM + $3fe
+        lda anim
+        lsr
+        and #7
+        tax
+        lda jagerkleur, x
+        sta $d02d
         lda anim
         lsr
         and #1
@@ -613,13 +653,14 @@ vij_snel: .fill NVIJ, 0
 vij_acc:  .fill NVIJ, 0
 
 // beginplaatsen van de vonken (binnen de rand, weg van de kern en van de speler)
-vstart_x:   .byte 40, <260, 80, <230, 200
-vstart_xhi: .byte 0, >260, 0, >230, 0
-vstart_y:   .byte 30, 40, 130, 120, 24
-vstart_dx:  .byte 1, $ff, 1, $ff, $ff
-vstart_dy:  .byte 1, 1, $ff, $ff, 1
+vstart_x:   .byte 40, <260, 80, <230
+vstart_xhi: .byte 0, >260, 0, >230
+vstart_y:   .byte 30, 40, 130, 120
+vstart_dx:  .byte 1, $ff, 1, $ff
+vstart_dy:  .byte 1, 1, $ff, $ff
+.errorif vstart_xhi - vstart_x != NVIJ - 1, "een beginplaats per vonk"
 
-// moeilijkheid per level
+// moeilijkheid per level (daarbij de jager, src/jager.asm); elke ronde een vonk meer, hooguit NVIJ - 1
 kernsnel:     .byte 4, 4, 5, 5, 6, 6, 7, 7
-aantalvonken: .byte 1, 2, 2, 3, 3, 4, 4, 5
+aantalvonken: .byte 1, 2, 2, 3, 3, 3, 4, 4
 vonksnel:     .byte 4, 5, 5, 5, 6, 6, 6, 7

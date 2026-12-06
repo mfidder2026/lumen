@@ -3,7 +3,8 @@
 // Het veld is donker. Je beweegt over de rand van het licht; met vuur ingedrukt snijd je een lijn het
 // donker in. Sluit je de lijn op de rand, dan wordt alles aan de kant zonder de kern licht en zie je
 // een stuk van het beeld. 75 % = level gehaald. De kern of een vonk die je lijn raakt kost een leven;
-// sta je stil tijdens het snijden, dan brandt er een lont over je lijn naar je toe.
+// sta je stil tijdens het snijden, dan brandt er een lont over je lijn naar je toe. Over de rand jaagt
+// de jager: haalt die je in, dan ben je ook een leven kwijt.
 //
 // Ontwerp: docs/LUMEN.md. Beelden en sprites: tools/maakkunst.py (alles zelf getekend).
 // Bouwen:  python3 tools/maakkunst.py && ./build.sh lumen.asm   -> build/lumen.prg + build/lumen.d64
@@ -17,8 +18,11 @@
 // diskette: het programma + de acht levelbeelden (tools/maakkunst.py) -> build/lumen.d64
 // De levels staan met interleave 12: de snellader (src/schijf.asm) is ~0,1 s bezig met een sector
 // (lezen, overdragen, volgende job); met 10 net te kort, dan kost elke sector een extra omwenteling.
+// Het programma ook: L1 begint in de sectoren die het op zijn laatste spoor overlaat, en na interleave 10
+// lagen die zo dat de snellader daar twee keer bijna een omwenteling wachtte. De KERNAL laadt het
+// programma even snel met 12 als met 10 (gemeten: 42 s C64-tijd vanaf autostart).
 .disk [filename="build/lumen.d64", name="LUMEN", id="26"] {
-        [name="LUMEN", type="prg", segments="Default"],
+        [name="LUMEN", type="prg", interleave=12, segments="Default"],
         [name="L1", type="prg", interleave=12, prgFiles="data/lumen/l1.prg"],
         [name="L2", type="prg", interleave=12, prgFiles="data/lumen/l2.prg"],
         [name="L3", type="prg", interleave=12, prgFiles="data/lumen/l3.prg"],
@@ -79,11 +83,13 @@ kopie:  lda lettertype, x
         sta $fffa
         lda #>nmi
         sta $fffb
-        ldx #0                             // spritevormen naar $c400 (8 blokken = 512 bytes)
+        ldx #0                             // spritevormen naar $c400 (10 blokken, 3 pagina's)
 spr:    lda sprdata, x
         sta SPRBLOK, x
         lda sprdata + $100, x
         sta SPRBLOK + $100, x
+        lda sprdata + $200, x
+        sta SPRBLOK + $200, x
         inx
         bne spr
         // zeropage-toestand
@@ -327,6 +333,9 @@ door:   jsr speler_stap
         jsr vijanden_stap
         lda dood
         bne sterft
+        jsr jager_stap
+        lda dood
+        bne sterft
         jsr sprites_zetten
         lda gewonnen
         bne klaar
@@ -370,6 +379,7 @@ zwart:  sta $d020
         lda #WIT
         sta $d027
         jsr wis_spoor
+        jsr jager_weg                      // de jager zo ver mogelijk weg
         lda #0
         sta dood
         sta tekent
@@ -503,6 +513,7 @@ laad_level: {
         jsr veld_teken
         jsr speler_init
         jsr vijanden_init
+        jsr jager_init
         jsr sprites_init
         jmp hud_teken
 }
@@ -510,6 +521,7 @@ laad_level: {
 #import "src/veld.asm"
 #import "src/speler.asm"
 #import "src/vijand.asm"
+#import "src/jager.asm"
 #import "src/scherm.asm"
 #import "src/geluid.asm"
 #import "src/data.asm"
@@ -521,3 +533,4 @@ sprdata:   .import binary "data/lumen/sprites.bin"
 lettertype: .import binary "data/lumen/font.bin"   // schermcode $00-$3f, rechtop (1 = letter)
 
 .errorif * > LAADBUF, "programma loopt de laadbuffer in"
+.errorif lettertype - sprdata > $300, "spritevormen passen niet in de drie pagina's die start kopieert"

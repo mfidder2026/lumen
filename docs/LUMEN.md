@@ -17,7 +17,11 @@ gesplitst scherm.
 - Een leven kwijt als de kern of een vonk je lijn of je marker raakt terwijl je snijdt, of als de
   **lont** je inhaalt. Die gaat branden als je tijdens het snijden 1 seconde stilstaat, en loopt vanaf
   het begin van je lijn naar je toe. Weer bewegen dooft hem.
-- 8 levels met elk een eigen beeld; daarna opnieuw, sneller. Per level meer en snellere vonken.
+- Over de rand loopt de **jager**, een knipperende ster. Staat hij op jouw cel, dan ben je ook een leven
+  kwijt; op de rand ben je dus niet meer vanzelf veilig. Snijden brengt je bij hem weg: in het donker en
+  op je lijn komt hij niet (zie "De jager" hieronder).
+- 8 levels met elk een eigen beeld; daarna opnieuw, sneller. Per level meer en snellere vonken (hooguit
+  vier) en een snellere jager.
 - Besturing: joystick poort 2, de cursortoetsen (pijltjes) of W A S D, met SPATIE als vuur. P = pauze,
   RUN/STOP = terug naar de titel.
 
@@ -27,10 +31,10 @@ gesplitst scherm.
 |---|---|
 | Speelveld | multicolor bitmap, tekenrij 0–22 (184 lijnen), VIC-bank 3, bitmap `$e000` |
 | Kleuren per vakje van 4×8 | `%00` = zwart (het donker), `%01`/`%10` = twee kleuren uit het scherm-RAM, `%11` = kleur-RAM (een derde eigen kleur per vakje) |
-| Snijlijn | code `%11`; zolang de lijn door een vakje loopt is het kleur-RAM daar wit, daarna komt de beeldkleur terug uit `KLEURKOPIE` |
+| Snijlijn | code `%11`; zolang de lijn door een vakje loopt is het kleur-RAM daar wit, daarna komt de beeldkleur terug uit `KLEURKOPIE`. Lichte beeldpunten met `%11` in zo'n vakje krijgen zolang de naaste andere kleur van het vakje, tenzij wit er het dichtst bij ligt (zie hieronder) |
 | HUD | twee tekstregels (rij 23–24) in het eigen font (`$c800`), met een kleurverloop door de letters |
 | Split | raster-IRQ op lijn 234 → tekstmodus (`$d018 = $02`), dan per lijn `$d021`, op lijn 251 → bitmap (`$d018 = $08`) |
-| Sprites | 0 = speler, 1 = de kern (multicolor, 2×2 vergroot), 2–6 = vonken, 7 = de lont |
+| Sprites | 0 = speler, 1 = de kern (multicolor, 2×2 vergroot), 2–5 = vonken, 6 = de jager, 7 = de lont |
 
 ### Het font
 
@@ -66,21 +70,54 @@ op `$8150`, met een rij `BEZET` erboven en eronder zodat buren nooit buiten de t
 - **Rand:** een bezette cel met een open buur (ook schuin). Alleen daarover mag je lopen.
 - **Claimen:** lijn → `BEZET`; breedte-eerst-vulling vanuit de cel onder de kern over open cellen
   (ringbuffer van 4 KB op `$9000`); elke open cel die niet bereikt is wordt licht.
-- **Meting:** een vulling van 2200 cellen (64 %) duurt 54 beelden, ongeveer 1 seconde
+- **Lichte buren van de lijn:** een vakje van 4×8 is 2×2 cellen. Gaat de lijn erdoor, dan wordt het
+  kleur-RAM wit en zouden de lichte beeldpunten met code `%11` daar mee wit worden. `toon_spoor` kiest
+  daarom de eerste keer per vakje (`vervanger`): van wit, zwart en de twee kleuren uit het scherm-RAM de
+  kleur die het dichtst bij de beeldkleur ligt (tabel `afstand`: de Lab-afstand van de omzetter, 256
+  bytes, berekend door de assembler). Is dat niet wit, dan krijgen die beeldpunten in de lichte cellen
+  van het vakje zolang die code (`vakje_licht`). `kleur_terug` (bij sluiten en wissen) zet het kleur-RAM
+  terug en tekent die cellen dan opnieuw uit het beeld.
+- **Meting:** een vulling van 2244 cellen (65 %) duurt 55 beelden, ongeveer 1 seconde (de vorige versie:
+  2200 cellen in 54)
   (`vultijd` in de zeropage; voor het kleurverloop in de HUD was dat 2244 cellen in 51 beelden).
+
+## De jager
+
+`src/jager.asm`. Hij staat op een cel en loopt net als de speler cel voor cel, maar alleen over
+randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
+
+- **Lopen:** kandidaten zijn rechtdoor en de twee zijwegen, alleen randcellen. Is er maar één, dan neemt
+  hij die. Zijn er meer, dan meestal de cel die het dichtst bij de speler ligt (|dx| + |dy|, bij gelijk
+  rechtdoor) en een op de vier keer een willekeurige; zo loopt hij ook eens een uitstekend stuk licht in
+  en blijft hij niet tussen twee keuzes heen en weer gaan. Terug alleen als er geen kandidaat is. Kan
+  hij ook niet terug (de snijlijn heeft zijn stuk rand van het donker afgesloten), dan wacht hij.
+- **Snelheid:** in zestienden van een cel per beeld (de speler: 8): level 1–8 = 4, 4, 5, 5, 6, 6, 7, 7,
+  elke ronde 1 meer, hooguit 8. Even snel als de speler, nooit sneller.
+- **Raken:** voor en na elke stap van de jager wordt vergeleken met de cel van de speler; zo telt het ook
+  als jij op hem stapt of als jullie langs elkaar heen willen.
+- **Na een vulling:** ligt zijn cel niet meer aan het donker, dan springt hij naar de randcel van de net
+  gesloten lijn die het dichtst bij hem ligt (die lijn grenst altijd aan het donker dat overbleef), maar
+  niet binnen 6 cellen van de speler. Gemeten: 13.651 cycli (0,7 beeld) voor een lijn van 44 cellen, dus
+  hooguit ongeveer 4 beelden voor de langste lijn (250).
+- **Na een leven kwijt:** naar de randcel die het verst van de speler ligt (het hele veld door,
+  `jager_zoek`; bij 57 % licht 17,6 beelden, in de pauze na het knipperen). Ving hij je op de rand, dan blijf je staan waar je stond (`wis_spoor` zet je alleen terug
+  als je aan het snijden was).
+- Knippert tussen wit, geel, oranje, rood en zwart, zodat hij op elk stuk beeld te zien is. Er zijn maar
+  acht sprites; voor de jager gaat de vijfde vonk eraf.
 
 ## Geheugen
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$3e6c` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$4496` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
+| `$80ff` | `BEZET`: de buur linksboven van cel (0, 0), voor `is_rand` |
 | `$8100–$8fff` | het veld |
 | `$9000–$9fff` | ringbuffer van de vulling |
 | `$a000–$bcbf` | het beeld van het huidige level (onder de BASIC-ROM) |
-| `$c000–$c7ff` | scherm, spritepointers, spritevormen |
+| `$c000–$c7ff` | scherm, spritepointers, spritevormen (10 van de 16 blokken) |
 | `$c800–$c9ff` | tekenset: het eigen font, omgekeerd |
 | `$ca00–$caff` | sectorbuffer van de snellader |
 | `$e000–$ff3f` | bitmap (onder de KERNAL-ROM) |
@@ -151,11 +188,15 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
   → ook de KERNAL. Blijft de 1541 langer dan 6 s bezig, dan geeft het spel het op (`laadfout`).
 - **Interleave 12:** lezen, overdragen (~40 ms) en de volgende job duren samen iets langer dan 10
   sectoren; met de gewone interleave 10 kostte elke sector een extra omwenteling. De levels staan daarom
-  met `interleave=12` op de diskette.
+  met `interleave=12` op de diskette, en het programma ook: L1 begint in de sectoren die het programma op
+  zijn laatste spoor overlaat, en na interleave 10 lagen die zo dat de drive daar twee keer bijna een hele
+  omwenteling wachtte. De KERNAL laadt het programma met 12 even snel (42 s C64-tijd vanaf autostart).
 - **Meting (VICE 3.10, echte 1541-emulatie):** level 2–8 laden in 1,4–2,4 s: de eerste sector is er na
   0,1–0,3 s en daarna kost elke sector ~0,12 s. Zonder de vooraf gestarte motor was dat 2,3–3,5 s, met
   ~1,1 s vóór de eerste sector; daarvoor 4,0–5,7 s, en met de KERNAL ongeveer 15 s. Level 1 vanaf de
-  titel duurt 2,8–3,1 s: de motor staat dan meestal stil.
+  titel duurt ~3,4 s (21 sectoren): de motor staat dan meestal stil.
+  De seconden die `alle` vooraan zet zijn kloktijd van de testdriver en schommelen met de drukte op de
+  Mac; vergelijk versies met de TOD-stempels (hieronder).
   Bouwen met `./build.sh lumen.asm -define METING` zet vijf TOD-stempels in `snel_laden` (upload, bezig,
   eerste sector, klaar). Het zet ook per stap van `schijf_vooruit` de rasterlijn van begin en eind, plus
   het aantal IRQ's dat via de KERNAL kwam. `--scenario alle` laat beide zien.
@@ -180,7 +221,9 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
    - voorgrondvormen krijgen een zwarte rand waar ze voor iets verders staan (`silhouet`, uit de
      dieptekaart van de renderer), het logo een rand er buiten om (`omlijn`);
    - per vakje van 4×8 blijven zwart + de drie meest nodige kleuren over. In het kleur-RAM komt de kleur
-     die het minst opvalt als hij even wit wordt (zie de snijlijn): weinig beeldpunten en liefst al licht.
+     die het minst opvalt zolang de snijlijn door het vakje loopt (dan worden die beeldpunten wit of de
+     naaste andere kleur van het vakje, wat het dichtst bij ligt): weinig beeldpunten, en wit of een
+     buurkleur vlakbij.
    De lucht loopt in rechte banden over het scherm (`vlak()` in `render3d.py`: geen kromming door het
    brede beeldveld). Gras op een rots of berg krijgt een eigen materiaal (`splits_groen`) en zo een eigen
    ladder.
@@ -196,6 +239,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `src/veld.asm` | cellen lezen en tekenen, rand, vloedvulling, percentage |
 | `src/speler.asm` | invoer, bewegen, snijden, lont |
 | `src/vijand.asm` | kern en vonken, botsingen, sprites |
+| `src/jager.asm` | de jager over de rand: lopen, raken, springen na een vulling of een leven kwijt |
 | `src/scherm.asm` | LZ-decoder, beelden uitpakken (drie stromen), kleur-RAM, HUD |
 | `src/schijf.asm` | een levelbeeld van de diskette laden: snellader (C64- en 1541-kant) met terugval op de KERNAL; de laadmelding |
 | `src/geluid.asm` | SID-effecten en drie eigen melodietjes |
@@ -203,7 +247,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `tools/beelden.py` | de negen scènes (vormen, materialen, licht, hemel) en per scène welke kleurladders |
 | `tools/render3d.py` | kleine raymarcher in numpy: afstandsvelden, schaduw, AO, wolken, water, mist |
 | `tools/c64omzet.py` | RGB → multicolor-bitmap: kleurladders, gladstrijken, banden met raster op de overgang, randen |
-| `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 8 sprites en het font → `data/lumen/` |
+| `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 10 sprites en het font → `data/lumen/` |
 | `tools/lettertype.py` | het eigen font (64 tekens) en een voorbeeldplaatje met de kleurverlopen |
 | `tools/speeltest.py` | start de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
 
@@ -211,6 +255,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 
 ```bash
 python3 tools/maakkunst.py                        # alle beelden (± 1 minuut); of alleen: ... kust molen
+python3 tools/maakkunst.py sprites                # alleen de sprites en het font
 ./build.sh lumen.asm                              # build/lumen.prg + build/lumen.d64
 python3 tools/speeltest.py                        # titel, snijden, claimen, lont
 python3 tools/speeltest.py --scenario overgang    # level gehaald, level 2 van schijf, game over, titel
@@ -219,6 +264,8 @@ ECHTEDRIVE=1 python3 tools/speeltest.py           # met echte 1541-emulatie in p
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario laden   # laadtijd level 1, laadbuffer byte voor byte
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario alle    # alle acht levels laden en vergelijken (melding om en om overgeslagen)
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario terugval   # verkeerde plek in de tabel, 1541 twee keer gereset
+python3 tools/speeltest.py --scenario spoor --level 3         # de lijn naast licht: elk beeldpunt nalezen
+python3 tools/speeltest.py --scenario jager       # de jager: elke stap nagelopen, raken, springen
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ```
 
@@ -226,6 +273,49 @@ Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeeld
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+De jager over de rand, en de vreemde sprite bij het snijden (6 dec 2026):
+
+- Checker 0 fouten, assembler 0 fouten; het programma loopt nu tot `$4496`.
+- Nieuw scenario `jager` (level 1, kern stil, vonken uit), 5 van 5 controles goed. De monitor stopt de C64
+  vlak voor elke stap (`jager_naar`); Python leest het veld en rekent elke plek na.
+  1. Hij jaagt op de speler die stilstaat: 121 stappen, elke stap op een randcel en naast de vorige, tot
+     hij hem heeft. Levens 3 → 2, de speler blijft staan, de jager springt naar (0, 0): de verste randcel.
+  2. Een vak linksonder slokt zijn stuk rand op: hij springt van (0, 20) naar (10, 20), de randcel van de
+     lijn die het dichtst bij hem ligt.
+  3. De speler loopt zelf tegen de stilstaande jager aan: een leven kwijt.
+  4. 100 stappen zo snel als de speler over de nieuwe rand, met een bocht: geen fouten.
+  5. Bij 57 % licht vindt `jager_zoek` de verste randcel, (79, 0).
+- De vreemde sprite die je zag zodra je het donker in sneed: tijdens het snijden wees de spritepointer van
+  de speler om de 4 beelden naar blok 0, het scherm-RAM op `$c000`. `sprites_zetten` testte `anim` in A
+  en schreef die 0 daarna als pointer weg. Dat zat er al in sinds de eerste versie; nu gaat het via Y. In
+  VICE nagelezen: de pointer wisselt tussen `$10` en `$17`, de twee vormen van de speler.
+- `spoor` (level 1) 8 van 8, `groot` 2244 cellen in 55 beelden, `overgang` helemaal door (level gehaald,
+  level 2 van de schijf, lont, game over, terug op de titel).
+- `standaard` loopt scheef: na elke uitlezing loopt de speler nog 5–19 stappen door met de oude invoer (dit
+  scenario stuurt op kloktijd), zodat het eerste vak niet dichtgaat. De vastgelegde versie doet in dezelfde
+  test hetzelfde, dus dat komt niet door deze ronde.
+- Echte 1541-emulatie, `alle`: het programma is ~1 KB groter, dus de levels liggen op andere sectoren. L1–L8
+  byte voor byte gelijk, met de snellader (kloktijd 1,4–3,0 s; die schommelt, zie boven).
+
+Geen witte beeldpunten meer naast de snijlijn (6 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten (ook met `-define METING`).
+- Nieuw scenario `spoor`: leest na elke stap het hele scherm uit het geheugen (bitmap, scherm-RAM,
+  kleur-RAM, beeld, kleurkopie, veld) en controleert elk beeldpunt: licht = het beeld, donker = zwart,
+  lijn = wit, en onder de lijn precies de gekozen vervanger. Een lijn langs de onder- en linkerrand die
+  de lont wist, een geclaimd vak, een lijn die op de rand sluit, de linkerhelft claimen en een lijn pal
+  naast dat stuk beeld. Op alle acht levels 8 van 8 controles goed; onder de lijnen samen 134 beeldpunten
+  die vroeger wit werden: 94 met de naaste kleur van hun vakje, 40 bewust wit gelaten.
+  De stappen gaan precies: de monitor stopt de C64 op `verplaats` (`until`), zo schiet de speler niet door.
+- `tools/maakkunst.py` maakt de beelden byte voor byte opnieuw (eerst nagegaan); na de nieuwe keus in de
+  omzetter is elk beeld beeldpunt voor beeldpunt gelijk aan het vorige, alleen andere plekken voor de
+  kleuren. Over alle negen beelden: wat de lijn kan verkleuren (beeldpunten × afstand) daalt van 347.900
+  naar 207.215, 40 % minder. Met alleen de keus in het spel was dat 25 %; alleen de naaste kleur (zonder
+  wit) was zelfs 2 % slechter, omdat de omzetter toen juist lichte kleuren in het kleur-RAM zette.
+- `standaard`, `overgang` en `groot` werken (vulling: zie de meting hierboven).
+- Echte 1541-emulatie, `alle`: L1–L8 byte voor byte gelijk. TOD-stempels gelijk aan de vorige versie in
+  dezelfde run (L2–L8 1,5–2,6 s, eerste sector 0,1 s); L1 is een sector groter.
 
 De 1541-motor alvast aan bij "level gehaald" (6 dec 2026):
 
@@ -300,8 +390,15 @@ Eerder:
 - Level 1 vanaf de titel heeft nog de aanloop van de motor (~0,7 s): op het titelbeeld is niet te
   voorspellen wanneer je vuur drukt. De stappen van `schijf_vooruit` zijn in VICE ~3 ms voor de volgende
   raster-IRQ klaar; op een echte 1541 niet nagemeten.
-- Waar de snijlijn door een vakje loopt, worden al onthulde beeldpunten met code `%11` in dat vakje even
-  wit, tot de lijn gesloten of gewist is. De omzetter kiest het kleur-RAM nu zo dat dit minder opvalt
-  (gemeten over de acht levels 1–18 % minder), maar weg is het niet.
-- Ideeën: power-ups, een vonk die over de rand jaagt, sneller claimen (twee cellen per byte),
-  highscore op disk.
+- Waar de snijlijn door een vakje loopt, tonen al onthulde beeldpunten met code `%11` in dat vakje even
+  de naaste andere kleur (of wit, als dat dichter bij ligt), tot de lijn gesloten of gewist is. Dat
+  valt 40 % minder op dan de witte punten van eerst, maar weg is het niet: een vakje heeft maar vier
+  kleuren.
+- Scenario `standaard` stuurt op kloktijd en schiet daardoor flink door (zie hierboven); het zou net als
+  `spoor` en `jager` met `stappen()` (stoppen op `verplaats`) moeten werken.
+- De jager is alleen door de testdriver bespeeld. Of zijn snelheden per level (en een vonk minder) goed
+  voelen, moet blijken als iemand het echt speelt.
+- `is_rand` kijkt bij cel (79, 45) schuin rechtsonder naar `$9000`, het begin van de ringbuffer van de
+  vulling. Is die byte toevallig 0, dan telt die hoek als rand terwijl hij dat niet is. Bij (0, 0) is dat
+  opgelost (`$80ff`); voor (79, 45) zou de ringbuffer een byte op moeten schuiven.
+- Ideeën: power-ups, sneller claimen (twee cellen per byte), highscore op disk.

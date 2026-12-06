@@ -267,6 +267,7 @@ def schilder_omzetten(rgb, ladders, mat=None, diepte=None, per_mat=None, licht_p
 def _vakken(ideaal):
     """ideaal (184,160) paletnummers -> per vakje hoogstens drie eigen kleuren naast zwart; bytes voor de VIC"""
     D = ((cb.PAL[:, None] - cb.PAL[None]) ** 2 * np.array([1.0, 0.6, 0.6])).sum(-1)   # 16x16
+    AFST = np.sqrt(D)                                   # zoals de tabel afstand in src/veld.asm
     iv = _vak(ideaal)
     uit = iv.copy()
     drie = np.zeros((920, 3), dtype=np.int64)
@@ -286,9 +287,13 @@ def _vakken(ideaal):
             kies = list(best[1])
             toe = np.array([0, *kies])
             uit[v] = toe[D[iv[v]][:, toe].argmin(1)]
-        # in het kleur-RAM de kleur die het minst opvalt als hij even wit wordt (zolang de snijlijn door
-        # het vakje loopt): weinig beeldpunten, en liefst al licht; wit zelf kost niets
-        kies = sorted(kies, key=lambda k: -np.count_nonzero(uit[v] == k) * D[k, 1])
+        # in het kleur-RAM de kleur die het minst opvalt zolang de snijlijn door het vakje loopt: het spel
+        # maakt die beeldpunten dan wit of geeft ze de naaste andere kleur van het vakje (zwart of een van de
+        # twee uit het scherm-RAM), wat er het dichtst bij ligt (toon_spoor in src/veld.asm). Dus: weinig
+        # beeldpunten, en een kleur met wit of een buurkleur vlakbij.
+        def kost(k):
+            return np.count_nonzero(uit[v] == k) * AFST[k, [1, 0] + [j for j in kies if j != k]].min()
+        kies = sorted(kies, key=lambda k: -kost(k))
         while len(kies) < 3:
             kies.append(0)
         drie[v] = kies

@@ -12,7 +12,7 @@
 //   $a000-$bcbf  het beeld van dit level (bitmap, 23 tekenrijen) — onder de BASIC-ROM
 //   $c000-$c3e7  scherm: rij 0-22 = bitmapkleuren, rij 23-24 = tekstregels (HUD)
 //   $c3f8-$c3ff  spritepointers
-//   $c400-$c7ff  spritevormen (pointer $10-$1f)
+//   $c400-$c7ff  spritevormen (pointer $10-$1f; $10-$19 in gebruik)
 //   $c800-$c9ff  tekenset: het eigen font, schermcode $00-$3f, omgekeerd (tools/lettertype.py)
 //   $ca00-$caff  sectorbuffer van de snellader
 //   $e000-$ff3f  bitmap (onder de KERNAL-ROM; met $01 = $35 gewoon RAM)
@@ -58,7 +58,7 @@
 .const SPELERTEMPO = 2                   // beelden per stap
 .const LONTSTART = 25                    // stilstand (in stappen van 2 beelden) voor de lont gaat branden
 .const AANTAL_LEVELS = 8
-.const NVIJ      = 6                     // 0 = de kern, 1..5 = vonken
+.const NVIJ      = 5                     // 0 = de kern, 1..4 = vonken (sprite 6 = de jager)
 
 .errorif DOEL != 2574, "DOEL hoort 2574 te zijn"
 .errorif VELD + KH * KW + KW > RIJBUF, "veld past niet"
@@ -77,6 +77,7 @@
 .const PTR_VONK    = PTR_SPELER + 3
 .const PTR_LONT    = PTR_SPELER + 5
 .const PTR_SPELER2 = PTR_SPELER + 7
+.const PTR_JAGER   = PTR_SPELER + 8
 
 // geluidseffecten (index in sfxtab)
 .const SFX_TIK   = 0
@@ -97,7 +98,7 @@
 .const BER_EXTRA   = 2
 .const BER_OVER    = 3
 .const BER_PAUZE   = 4
-.const AANTAL_TEKSTEN = 7
+.const AANTAL_TEKSTEN = 8
 
 // kleuren
 .const ZWART = 0

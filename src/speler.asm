@@ -303,8 +303,13 @@ spoor_erbij: {
         jmp sfx
 }
 
-// na een leven verliezen: lijn weg, speler terug naar waar hij begon
+// na een leven verliezen: lijn weg, speler terug naar waar hij begon. Ving de jager je op de rand
+// (je sneed niet), dan blijf je staan.
 wis_spoor: {
+        lda tekent
+        bne snijdend
+        rts
+snijdend:
         ldx #0
 lus:    cpx slen
         beq klaar

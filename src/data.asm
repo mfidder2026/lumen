@@ -35,6 +35,7 @@ tekst2: Midden("CLOSE YOUR LINE TO CLAIM THE LIGHT")
 tekst3: Midden("CLAIM 75 PERCENT TO CLEAR A LEVEL")
 tekst4: Midden("NEVER LET THE CORE TOUCH YOUR LINE")
 tekst5: Midden("DON'T STOP CUTTING: THE FUSE BURNS")
-tekst6: Midden("P = PAUSE      RUN/STOP = QUIT")
-tekstlo: .byte <tekst0, <tekst1, <tekst2, <tekst3, <tekst4, <tekst5, <tekst6
-teksthi: .byte >tekst0, >tekst1, >tekst2, >tekst3, >tekst4, >tekst5, >tekst6
+tekst6: Midden("A SPARK HUNTS YOU ALONG THE EDGE")
+tekst7: Midden("P = PAUSE      RUN/STOP = QUIT")
+tekstlo: .byte <tekst0, <tekst1, <tekst2, <tekst3, <tekst4, <tekst5, <tekst6, <tekst7
+teksthi: .byte >tekst0, >tekst1, >tekst2, >tekst3, >tekst4, >tekst5, >tekst6, >tekst7

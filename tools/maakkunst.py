@@ -17,13 +17,14 @@ Schermmodel van de engine (zie docs/LUMEN.md):
 Uitvoer:
   data/lumen/titel.lz      titelbeeld: drie LZ-stromen achter elkaar (bitmap 7360, scherm 920, kleur 920)
   data/lumen/l1.prg .. l8.prg  de levelbeelden voor de schijf: laadadres $5000 + dezelfde drie stromen
-  data/lumen/sprites.bin   8 spriteblokken van 64 bytes
+  data/lumen/sprites.bin   10 spriteblokken van 64 bytes
   data/lumen/font.bin      het eigen font, schermcodes $00-$3f (tools/lettertype.py)
   build/lumen/beeldNN.png  hoe het op de C64 staat (2x vergroot); bronNN.png = de render ervoor
   build/lumen/overzicht.png
 
 Gebruik:  python3 tools/maakkunst.py            alles (ongeveer een minuut)
           python3 tools/maakkunst.py kust molen  alleen deze scènes opnieuw (de rest blijft staan)
+          python3 tools/maakkunst.py sprites     alleen sprites en font
 """
 import math
 import sys
@@ -181,7 +182,10 @@ def sprites():
     vonk_b = hires_sprite(["X......X", ".XX..XX.", ".XXXXXX.", "..X..X..", "..X..X..", ".XXXXXX.", ".XX..XX.", "X......X"])
     lont_a = hires_sprite(["...X...", ".X.X.X.", "..XXX..", "XXXXXXX", "..XXX..", ".X.X.X.", "...X..."])
     lont_b = hires_sprite([".......", "X..X..X", "..XXX..", ".XXXXX.", "..XXX..", "X..X..X", "......."])
-    return [speler, kern(0), kern(1), vonk_a, vonk_b, lont_a, lont_b, speler2]
+    # de jager (src/jager.asm): een ster die draait, in knipperende kleuren
+    jager_a = hires_sprite(["...X...", "...X...", "..XXX..", "XXX.XXX", "..XXX..", "...X...", "...X..."])
+    jager_b = hires_sprite(["X.....X", ".X...X.", "..XXX..", "..X.X..", "..XXX..", ".X...X.", "X.....X"])
+    return [speler, kern(0), kern(1), vonk_a, vonk_b, lont_a, lont_b, speler2, jager_a, jager_b]
 
 
 # ---------------------------------------------------------------- hoofdprogramma
@@ -216,6 +220,8 @@ def main():
     UIT.mkdir(parents=True, exist_ok=True)
     VOORBEELD.mkdir(parents=True, exist_ok=True)
     keus = sys.argv[1:] or VOLGORDE
+    if keus == ["sprites"]:                    # alleen sprites en font, de beelden blijven staan
+        keus = []
     for naam in keus:
         if naam not in VOLGORDE:
             sys.exit(f"onbekende scène {naam}; kies uit {' '.join(VOLGORDE)}")

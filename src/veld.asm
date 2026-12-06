@@ -71,19 +71,34 @@ lus:    lda (zp_ap), y
         rts
 }
 
-// cel wordt snijlijn: code %11; het kleur-RAM van dat vakje wordt even wit
+// cel wordt snijlijn: code %11; het kleur-RAM van dat vakje wordt even wit. Lichte beeldpunten met code
+// %11 in hetzelfde vakje zouden dan mee wit worden; komt de lijn voor het eerst in een vakje, dan krijgen
+// ze eerst de naaste andere kleur van het vakje, tenzij wit er zelf het dichtst bij ligt.
 toon_spoor: {
-        jsr cel_adres
+        jsr kleur_adres
+        ldy #0
+        lda (zp_kl), y
+        and #$0f
+        cmp #WIT
+        beq alwit                          // lijn was hier al (of het beeld is hier zelf wit)
+        jsr vervanger
+        lda vk_pat
+        cmp #$ff
+        beq wordtwit                       // wit ligt het dichtst bij: niets omcoderen
+        lda #0
+        jsr vakje_licht                    // omcoderen
+wordtwit:
+        jsr kleur_adres
+        ldy #0
+        lda #WIT
+        sta (zp_kl), y
+alwit:  jsr cel_adres
         ldy #3
 lus:    lda (zp_bp), y
         ora zp_mk
         sta (zp_bp), y
         dey
         bpl lus
-        jsr kleur_adres
-        ldy #0
-        lda #WIT
-        sta (zp_kl), y
         rts
 }
 
@@ -119,13 +134,163 @@ kleur_adres: {
         rts
 }
 
+// kleur van het beeld terug onder cel (cc, cr). De eerste keer per vakje (kleur-RAM nog wit) worden ook
+// de lichte cellen van dat vakje opnieuw uit het beeld getekend als toon_spoor ze had omgecodeerd.
 kleur_terug: {
         jsr kleur_adres
         ldy #0
+        lda (zp_kl), y
+        and #$0f
+        cmp #WIT
+        bne klaar                          // dit vakje is al terug
         lda (zp_kk), y
         sta (zp_kl), y
+        and #$0f
+        cmp #WIT
+        beq klaar                          // beeld is hier zelf wit: niets omgecodeerd
+        jsr vervanger                      // zelfde keus als toon_spoor toen
+        lda vk_pat
+        cmp #$ff
+        beq klaar
+        lda #1
+        jmp vakje_licht                    // opnieuw uit het beeld
+klaar:  rts
+}
+
+// vk_pat = de code die beeldpunten met %11 in dit vakje (zp_kl/zp_kk van kleur_adres) tijdelijk krijgen,
+// als bitpaar herhaald over de byte: van wit (%11 blijft: $ff), zwart (%00: $00) en de twee kleuren uit
+// het scherm-RAM (%01: $55, %10: $aa) degene die het dichtst bij de kleur uit het kleur-RAM ligt
+vervanger: {
+        ldy #0
+        lda (zp_kk), y
+        asl
+        asl
+        asl
+        asl
+        sta vk_rij                         // kleur * 16: rij in de afstandstabel
+        ora #WIT
+        tax
+        lda afstand, x                     // afstand tot wit
+        sta vk_best
+        lda #$ff
+        sta vk_pat
+        ldx vk_rij
+        lda afstand, x                     // tot zwart
+        cmp vk_best
+        bcs niet00
+        sta vk_best
+        sty vk_pat
+niet00:
+        lda zp_kl
+        sta zp_u
+        lda zp_kl + 1
+        sec
+        sbc #>[KLEURRAM - SCHERM]          // laag byte van het verschil is 0
+        sta zp_u + 1
+        lda (zp_u), y
+        sta vk_sch
+        lsr
+        lsr
+        lsr
+        lsr
+        ora vk_rij
+        tax
+        lda afstand, x                     // %01: hoge nibble van het scherm-RAM
+        cmp vk_best
+        bcs niet01
+        sta vk_best
+        lda #$55
+        sta vk_pat
+niet01: lda vk_sch
+        and #$0f
+        ora vk_rij
+        tax
+        lda afstand, x                     // %10: lage nibble
+        cmp vk_best
+        bcs niet10
+        lda #$aa
+        sta vk_pat
+niet10: rts
+}
+
+// elke lichte cel in het vakje (2x2 cellen) van (cc, cr): A = 0 -> code %11 wordt vk_pat,
+// A = 1 -> opnieuw uit het beeld. cc en cr blijven heel; tmp3 (lusteller van de aanroepers) ook.
+vakje_licht: {
+        sta vk_doel
+        lda cc
+        sta vk_cc
+        and #$fe
+        sta vk_c0
+        lda cr
+        sta vk_cr
+        and #$fe
+        sta vk_r0
+        lda #0
+        sta vk_i
+lus:    lda vk_i
+        and #1
+        ora vk_c0
+        sta cc
+        lda vk_i
+        lsr
+        ora vk_r0
+        sta cr
+        jsr cel_lees
+        cmp #BEZET
+        bne volgende
+        lda vk_doel
+        bne herstel
+        jsr omcoderen
+        jmp volgende
+herstel:
+        jsr toon_kunst
+volgende:
+        inc vk_i
+        lda vk_i
+        cmp #4
+        bne lus
+        lda vk_cc
+        sta cc
+        lda vk_cr
+        sta cr
+        rts
+
+// in cel (cc, cr): elk bitpaar %11 wordt vk_pat
+omcoderen:
+        jsr cel_adres
+        ldy #3
+ol:     lda (zp_bp), y
+        sta tmp
+        lsr
+        and tmp
+        and #$55                           // laag bit van elk paar dat %11 is
+        sta tmp2
+        asl
+        ora tmp2
+        and zp_mk                          // alleen de paren van deze cel
+        sta tmp2
+        eor #$ff
+        and tmp
+        sta tmp
+        lda tmp2
+        and vk_pat
+        ora tmp
+        sta (zp_bp), y
+        dey
+        bpl ol
         rts
 }
+
+vk_doel: .byte 0
+vk_cc:   .byte 0
+vk_cr:   .byte 0
+vk_c0:   .byte 0
+vk_r0:   .byte 0
+vk_i:    .byte 0
+vk_rij:  .byte 0
+vk_best: .byte 0
+vk_pat:  .byte 0
+vk_sch:  .byte 0
 
 // ---- veld opbouwen --------------------------------------------------------------
 veld_init: {
@@ -137,6 +302,7 @@ lus:
         }
         inx
         bne lus
+        sta VELDBLOK - 1                   // linksboven van cel (0, 0): is_rand kijkt ook daar
         ldx #1                             // binnen de rand: open
 rij:    lda veldlo, x
         sta zp_p
@@ -238,6 +404,8 @@ lijn:   cpx slen
         inx
         jmp lijn
 lijnklaar:
+        lda slen                           // voor de jager (jager_na_claim)
+        sta jlijn
         lda #0
         sta slen
         jsr kern_cel
@@ -254,6 +422,7 @@ lijnklaar:
         jsr claim_scan
 geenvloed:
         jsr vonken_vangen
+        jsr jager_na_claim
         jsr bereken_pct
         lda geclaimd
         cmp #<DOEL
@@ -507,3 +676,16 @@ kolhi:  .fill KW, >[[i >> 1] * 8]
 maskers: .byte $f0, $0f
 krijlo:  .fill 23, <[KLEURRAM + i * 40]
 krijhi:  .fill 23, >[KLEURRAM + i * 40]
+
+// afstand tussen twee C64-kleuren (rij = kleur * 16, kolom = kleur): Lab-waarden van het palet dat
+// tools/c64omzet.py gebruikt, zelfde weging (L telt zwaarder dan a en b), wortel, afgekapt op 255
+.var labL = List().add(0.0, 100.0, 42.8, 88.6, 50.5, 76.3, 37.7, 97.3, 50.8, 38.0, 65.4, 41.6, 61.3, 93.1, 59.6, 82.4)
+.var labA = List().add(0.0, 0.0, 48.9, -40.0, 71.6, -59.8, 54.8, -20.1, 29.1, 8.5, 46.8, 0.0, 0.0, -42.5, 27.5, 0.0)
+.var labB = List().add(0.0, 0.0, 9.3, 3.8, -71.8, 65.5, -88.1, 82.3, 50.7, 46.5, 6.5, 0.0, 0.0, 50.5, -62.9, 0.0)
+.function kleurafstand(k1, k2) {
+        .var dl = labL.get(k1) - labL.get(k2)
+        .var da = labA.get(k1) - labA.get(k2)
+        .var db = labB.get(k1) - labB.get(k2)
+        .return min(255, round(sqrt(dl * dl + 0.6 * da * da + 0.6 * db * db)))
+}
+afstand: .fill 256, kleurafstand(i >> 4, i & 15)
