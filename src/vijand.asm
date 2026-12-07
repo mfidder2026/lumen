@@ -108,6 +108,8 @@ lus:    stx vi
         adc #1
         sta vij_dy, x
 geenwissel:
+        lda bevroren                       // bevroren (prisma): niet bewegen, wel nog raken
+        bne botsing
         ldx vi
         lda vij_acc, x
         clc
@@ -537,7 +539,34 @@ s7laag: lda SPOORY, x
         clc
         adc #48
         sta $d00f
+        jmp s7klaar
 geenlont:
+        lda pr_aan                         // anders het prisma: x = 20 + 4 * prx, y = 46 + 4 * pry
+        beq s7klaar
+        lda prx
+        asl
+        asl
+        sta zp_t
+        lda #0
+        rol
+        sta zp_t + 1
+        lda zp_t
+        clc
+        adc #20
+        sta $d00e
+        lda zp_t + 1
+        adc #0
+        beq p7laag
+        lda msb
+        ora #%10000000
+        sta msb
+p7laag: lda pry
+        asl
+        asl
+        clc
+        adc #46
+        sta $d00f
+s7klaar:
         lda jx                             // jager: op een cel, net als de speler
         asl
         asl
@@ -576,6 +605,7 @@ nietaan:
         cpx #NVIJ
         bne aan
         lda lontaan
+        ora pr_aan
         beq geenlont2
         lda tmp
         ora #%10000000
@@ -628,13 +658,48 @@ vorm:   sta SCHERM + $3fa, x
         and #7
         tax
         lda jagerkleur, x
-        sta $d02d
+        ldy bevroren
+        beq jkleur
+        lda #LBLAUW                        // bevroren
+jkleur: sta $d02d
+        lda lontaan
+        beq prvorm
         lda anim
         lsr
         and #1
         clc
         adc #PTR_LONT
         sta SCHERM + $3ff
+        lda #ORANJE
+        sta $d02e
+        rts
+prvorm: lda anim                           // het prisma: twee vormen, de kleur van wat het belooft
+        lsr
+        lsr
+        lsr
+        and #1
+        clc
+        adc #PTR_PRISMA
+        sta SCHERM + $3ff
+        ldx prsoort
+        ldy prkleur, x                     // Y = de kleur
+        lda prtel + 1
+        bne rustig
+        lda prtel
+        cmp #PR_KNIPPER
+        bcs rustig
+        lda anim                           // de laatste PR_KNIPPER beelden: om de 2 beelden uit
+        and #2
+        beq pkleur
+        lda #ZWART
+        jmp pzet
+rustig: lda anim                           // anders om de 32 beelden even wit
+        and #$1c
+        bne pkleur
+        lda #WIT
+        jmp pzet
+pkleur: tya
+pzet:   sta $d02e
         rts
 }
 

@@ -424,6 +424,7 @@ lijnklaar:
 geenvloed:
         jsr vonken_vangen
         jsr jager_na_claim
+        jsr prisma_claim
         jsr bereken_pct
         lda geclaimd
         cmp #<DOEL

@@ -17,7 +17,7 @@ Schermmodel van de engine (zie docs/LUMEN.md):
 Uitvoer:
   data/lumen/titel.lz      titelbeeld: drie LZ-stromen achter elkaar (bitmap 7360, scherm 920, kleur 920)
   data/lumen/l1.prg .. l8.prg  de levelbeelden voor de schijf: laadadres $5000 + dezelfde drie stromen
-  data/lumen/sprites.bin   10 spriteblokken van 64 bytes
+  data/lumen/sprites.bin   12 spriteblokken van 64 bytes
   data/lumen/font.bin      het eigen font, schermcodes $00-$3f (tools/lettertype.py)
   build/lumen/beeldNN.png  hoe het op de C64 staat (2x vergroot); bronNN.png = de render ervoor
   build/lumen/overzicht.png
@@ -185,7 +185,15 @@ def sprites():
     # de jager (src/jager.asm): een ster die draait, in knipperende kleuren
     jager_a = hires_sprite(["...X...", "...X...", "..XXX..", "XXX.XXX", "..XXX..", "...X...", "...X..."])
     jager_b = hires_sprite(["X.....X", ".X...X.", "..XXX..", "..X.X..", "..XXX..", ".X...X.", "X.....X"])
-    return [speler, kern(0), kern(1), vonk_a, vonk_b, lont_a, lont_b, speler2, jager_a, jager_b]
+    # het prisma (src/prisma.asm): een geslepen steen, 11x11, midden op (5, 5); de tweede vorm schittert
+    prisma_a = hires_sprite([".....X.....", "....XXX....", "...XX.XX...", "..XX.X.XX..", ".XX.XXX.XX.",
+                             "XX.XXXXX.XX", ".XX.XXX.XX.", "..XX.X.XX..", "...XX.XX...", "....XXX....",
+                             ".....X....."])
+    prisma_b = hires_sprite([".....X.....", "....X.X....", "...X.X.X...", "..X.XXX.X..", ".X.XX.XX.X.",
+                             "X.XX.X.XX.X", ".X.XX.XX.X.", "..X.XXX.X..", "...X.X.X...", "....X.X....",
+                             ".....X....."])
+    return [speler, kern(0), kern(1), vonk_a, vonk_b, lont_a, lont_b, speler2, jager_a, jager_b,
+            prisma_a, prisma_b]
 
 
 # ---------------------------------------------------------------- hoofdprogramma

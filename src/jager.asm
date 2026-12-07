@@ -38,6 +38,8 @@ jager_stap: {
         beq uit
         jsr jager_raakt                    // de speler kan net op zijn cel zijn gestapt
         bcs geraakt
+        lda bevroren                       // bevroren (prisma): hij staat stil, maar raakt nog
+        bne uit
         lda jacc
         clc
         adc jsnel

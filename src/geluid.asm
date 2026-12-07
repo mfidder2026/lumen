@@ -256,7 +256,8 @@ sfxtab:
         .byte 1, $81, $08, $00, <$4000, >$4000, <-$0200, >-$0200       // VANG: ruisvlaag
         .byte 2, $81, $00, $30, <$c000, >$c000, <-$0400, >-$0400       // LONT: sissen
         .byte 0, $11, $00, $40, <$3000, >$3000, <$0200, >$0200         // KLIK: menu
-sfxduur: .byte 2, 32, 48, 16, 3, 6
+        .byte 0, $11, $0a, $00, <$2400, >$2400, <$0380, >$0380         // PRISMA: heldere stijgende toon
+sfxduur: .byte 2, 32, 48, 16, 3, 6, 28
 
 // toestand
 sfx_duur:  .fill 3, 0

@@ -36,6 +36,8 @@ tekst3: Midden("CLAIM 75 PERCENT TO CLEAR A LEVEL")
 tekst4: Midden("NEVER LET THE CORE TOUCH YOUR LINE")
 tekst5: Midden("DON'T STOP CUTTING: THE FUSE BURNS")
 tekst6: Midden("A SPARK HUNTS YOU ALONG THE EDGE")
-tekst7: Midden("P = PAUSE      RUN/STOP = QUIT")
-tekstlo: .byte <tekst0, <tekst1, <tekst2, <tekst3, <tekst4, <tekst5, <tekst6, <tekst7
-teksthi: .byte >tekst0, >tekst1, >tekst2, >tekst3, >tekst4, >tekst5, >tekst6, >tekst7
+tekst7: Midden("CLAIM A PRISM: FREEZE, BONUS OR A LIFE")
+tekst8: Midden("P = PAUSE      RUN/STOP = QUIT")
+tekstlo: .byte <tekst0, <tekst1, <tekst2, <tekst3, <tekst4, <tekst5, <tekst6, <tekst7, <tekst8
+teksthi: .byte >tekst0, >tekst1, >tekst2, >tekst3, >tekst4, >tekst5, >tekst6, >tekst7, >tekst8
+.errorif tekstlo - tekst0 != AANTAL_TEKSTEN * 40, "AANTAL_TEKSTEN klopt niet"

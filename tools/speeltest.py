@@ -197,6 +197,7 @@ def overgang(spel):
     spel.houd(VUUR, 4)
     spel.houd(NIETS, 130)
     spel.zet("jag_aan", 0)
+    prisma_uit(spel)
     doel = 2574 - 20
     spel.zet("geclaimd", doel & 0xFF, doel >> 8)          # bijna 75 %: het volgende vak haalt het
     spel.houd(LINKS, 2 * 34)                               # langs de onderrand naar links
@@ -213,6 +214,7 @@ def overgang(spel):
     print("level 2:", spel.lees(*toestand))
     spel.foto("level-2")
     spel.zet("jag_aan", 0)
+    prisma_uit(spel)
     spel.beelden(80)
     spel.zet("levens", 1)
     spel.houd(VUUR | OP, 2 * 5)                             # snijden en dan stilstaan
@@ -234,6 +236,7 @@ def groot(spel):
     spel.zet("vij_aan", 1, 0, 0, 0, 0)
     spel.zet("vij_snel", 0)
     spel.zet("jag_aan", 0)
+    prisma_uit(spel)
     spel.zet("vij_xlo", 20)
     spel.zet("vij_xhi", 0)
     spel.houd(LINKS, 2 * 10)
@@ -352,6 +355,7 @@ def level_halen(spel, n):
     spel.zet("vij_snel", 0, 0, 0, 0, 0)
     spel.zet("vij_aan", 1, 0, 0, 0, 0)
     spel.zet("jag_aan", 0)
+    prisma_uit(spel)
     spel.zet("vij_xlo", 230)
     spel.zet("vij_xhi", 0)
     spel.zet("level", n - 2)                            # na "level gehaald" wordt dit n - 1: bestand Ln
@@ -570,11 +574,18 @@ def spoor(spel, level=1):
     print(f"{goed} van de 8 controles goed")
 
 
+def prisma_uit(spel):
+    """geen prisma, en het volgende pas over 65535 beelden (src/prisma.asm)"""
+    spel.zet("pr_aan", 0)
+    spel.zet("prtel", 0xFF, 0xFF)
+
+
 def vijanden_stil(spel):
     """de kern stil rechts (kolom 57-67, rij 15-24), vonken uit"""
     spel.zet("vij_snel", 0, 0, 0, 0, 0)
     spel.zet("vij_aan", 1, 0, 0, 0, 0)
     spel.zet("jag_aan", 0)
+    prisma_uit(spel)
     spel.zet("vij_xlo", 230)
     spel.zet("vij_xhi", 0)
     spel.zet("vij_y", 60)
@@ -736,6 +747,187 @@ def jager(spel):
     print(f"{goed} van de 5 controles goed")
 
 
+# ---- het prisma (scenario prisma) --------------------------------------------------------------------
+PTR_LONT, PTR_PRISMA = 0x15, 0x1A                      # src/kaart.asm: $10 + 5, $10 + 10
+PR_KLEUR = {0: 14, 1: 7, 2: 13}                        # lichtblauw (bevriezen), geel (punten), lichtgroen (leven)
+MLDPLEK = 0xC000 + 920 + 40 + 26                       # src/prisma.asm: waar "GOAL 75%" staat
+
+
+def hud_tekst(spel):
+    d = c64run.dump_bytes(spel.mon.run([f"m {MLDPLEK:04x} {MLDPLEK + 13:04x}"]))
+    return "".join(chr(64 + c) if 1 <= c <= 26 else chr(c) for c in (d.get(MLDPLEK + i, 32) for i in range(14))).rstrip()
+
+
+def vic(spel):
+    d = c64run.dump_bytes(spel.mon.run(["m d000 d02e", "m c3ff c3ff"]))
+    return d
+
+
+def prisma_zet(spel, x, y, soort):
+    spel.zet("prx", x, y, soort)                       # prx, pry, prsoort liggen achter elkaar
+    spel.zet("prtel", 0, 0x20)                          # ruim 8000 beelden: blijft staan
+    spel.zet("pr_aan", 1)
+
+
+def prisma_stand(spel):
+    t = spel.lees("pr_aan", "prx", "pry", "prsoort", "bevroren", "mldtel")
+    a = spel.sym["prtel"]
+    d = c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a + 1:04x}"]))
+    t["prtel"] = d.get(a, 0) | d.get(a + 1, 0) << 8
+    return t
+
+
+def score_int(t):
+    return int(t["score"])
+
+
+def prisma(spel):
+    """het prisma. 1. Het verschijnt op een open cel, niet tegen de rand en niet vlak bij de speler, en
+    sprite 7 staat er goed op. 2. Te lang blijven staan: eerst knipperen, dan weg; de volgende komt na
+    400-655 beelden. 3. De lont neemt sprite 7 over; een prisma op een lijn die gewist wordt, blijft.
+    4. Een vak eromheen: alles bevriest 5 s (kern, jager), ijsblauw, melding; daarna alles terug.
+    5. Een vak met een groen prisma: een leven erbij. 6. Een geel prisma op de lijn zelf: 5000 punten."""
+    toestand = ("px", "py", "slen", "tekent", "levens", "geclaimd", "score")
+    spel.beelden(60)
+    start_level(spel)
+    spel.houd(NIETS, 130)
+    vijanden_stil(spel)
+    spel.beelden(2)
+    goed = []
+
+    def check(wat, ok, info=""):
+        goed.append(bool(ok))
+        print(f"{wat}: {'goed' if ok else 'FOUT'} {info}")
+
+    # 1. zes keer laten verschijnen
+    fout, soorten = [], []
+    for i in range(6):
+        spel.zet("pr_aan", 0)
+        spel.zet("prtel", 1, 0)
+        spel.beelden(3)
+        t = prisma_stand(spel)
+        v = veld(spel)
+        r = vic(spel)
+        x, y = t["prx"], t["pry"]
+        sx = 20 + 4 * x
+        soorten.append(t["prsoort"])
+        bezwaar = []
+        if not t["pr_aan"]: bezwaar.append("niet aan")
+        if not (2 <= x <= 77 and 2 <= y <= 43): bezwaar.append("tegen de rand")
+        if v(x, y) != OPEN: bezwaar.append("niet in het donker")
+        if abs(x - 40) + abs(y - 45) < 12: bezwaar.append("te dicht bij de speler")
+        if not 480 <= t["prtel"] <= 500: bezwaar.append(f"prtel {t['prtel']}")
+        if not (r[0xD015] & 0x80 and r[0xD00E] == sx & 255 and bool(r[0xD010] & 0x80) == (sx > 255)
+                and r[0xD00F] == 46 + 4 * y): bezwaar.append("sprite 7 staat verkeerd")
+        if r[0xC3FF] not in (PTR_PRISMA, PTR_PRISMA + 1): bezwaar.append(f"vorm ${r[0xC3FF]:02x}")
+        if r[0xD02E] & 15 not in (PR_KLEUR[t["prsoort"]], 1): bezwaar.append(f"kleur {r[0xD02E] & 15}")
+        print(f"   prisma {i + 1}: ({x}, {y}) soort {t['prsoort']}, prtel {t['prtel']} {' '.join(bezwaar)}")
+        fout += bezwaar
+    check("1. verschijnen", not fout, f"soorten {soorten}")
+    spel.foto("prisma")
+    # 2. bijna om: knipperen (kleur of zwart), dan weg
+    spel.zet("prtel", 90, 0)
+    kleuren = set()
+    for _ in range(8):
+        kleuren.add(vic(spel)[0xD02E] & 15)
+        spel.beelden(1)
+    spel.beelden(110)
+    t = prisma_stand(spel)
+    r = vic(spel)
+    ok = (kleuren <= {PR_KLEUR[soorten[-1]], 0} and 0 in kleuren and not t["pr_aan"] and
+          300 <= t["prtel"] <= 655 and not r[0xD015] & 0x80)
+    check("2. knipperen en weg", ok, f"kleuren {sorted(kleuren)}, daarna {t}, sprite 7 aan: {bool(r[0xD015] & 0x80)}")
+    prisma_uit(spel)
+    # 3. lont: prisma op (40, 42), de lijn gaat erover, stilstaan
+    prisma_zet(spel, 40, 42, 1)
+    l0 = spel.lees("levens")["levens"]
+    stappen(spel, VUUR | OP, 6)                        # (40, 39): over (40, 42)
+    spel.beelden(56)                                  # de lont brandt van ~50 tot ~74
+    r = vic(spel)
+    t = spel.lees("lontaan", "slen")
+    tijdens = (t["lontaan"], r[0xC3FF] in (PTR_LONT, PTR_LONT + 1), r[0xD02E] & 15)
+    spel.foto("lont-en-prisma")
+    tot(spel, "slen", 0, 30)
+    spel.houd(NIETS, 150)
+    t = prisma_stand(spel)
+    r = vic(spel)
+    v = veld(spel)
+    ok = (tijdens == (1, True, 8) and t["pr_aan"] and (t["prx"], t["pry"]) == (40, 42) and v(40, 42) == OPEN and
+          r[0xC3FF] in (PTR_PRISMA, PTR_PRISMA + 1) and spel.lees("levens")["levens"] == l0 - 1)
+    check("3. lont en prisma", ok, f"tijdens de lont (lontaan, lontvorm, kleur) {tijdens}; daarna {t}, cel {v(40, 42)}")
+    # 4. bevriezen: vak 1 (kolom 24-40, rij 33-44) met een blauw prisma op (30, 40)
+    prisma_zet(spel, 30, 40, 0)
+    stappen(spel, VUUR | OP, 12)
+    stappen(spel, LINKS, 16)
+    stappen(spel, NEER, 12)                            # (24, 45): dicht
+    tot(spel, "pr_aan", 0, 10)                         # de vulling duurt even (de C64 tikt intussen door)
+    spel.beelden(2)
+    t = prisma_stand(spel)
+    tekst = hud_tekst(spel)
+    spel.zet("vij_snel", 8)                            # de kern zou nu snel gaan
+    spel.zet("jx", 0, 20)
+    spel.zet("jsnel", 8)
+    spel.zet("jag_aan", 1)
+    voor = spel.lees("vij_xlo", "vij_y", "jx", "jy")
+    spel.beelden(40)
+    na = spel.lees("vij_xlo", "vij_y", "jx", "jy")
+    r = vic(spel)
+    spel.foto("bevroren")
+    spel.zet("jag_aan", 0)
+    ok = (not t["pr_aan"] and 150 < t["bevroren"] <= 250 and tekst == "FROZEN!" and voor == na and
+          r[0xD028] & 15 == 14 and r[0xD02D] & 15 == 14)
+    check("4. bevroren", ok, f"{t}, melding '{tekst}', kern en jager {voor} -> {na}, kleur kern {r[0xD028] & 15}"
+                             f" jager {r[0xD02D] & 15}")
+    prisma_uit(spel)
+    tot(spel, "bevroren", 0, 15)
+    spel.beelden(20)
+    na2 = spel.lees("vij_xlo", "vij_y")
+    r = vic(spel)
+    tekst = hud_tekst(spel)
+    ok = (na2 != {k: na[k] for k in ("vij_xlo", "vij_y")} and r[0xD028] & 15 == 4 and tekst == "GOAL 75%")
+    check("   en weer los", ok, f"kern {na2}, kleur {r[0xD028] & 15}, HUD '{tekst}'")
+    vijanden_stil(spel)
+    # 5. een leven: vak 2 (kolom 58-76, rij 31-44) met een groen prisma op (66, 38)
+    stappen(spel, OP, 12)                              # om vak 1 heen naar (58, 45)
+    stappen(spel, RECHTS, 16)
+    stappen(spel, NEER, 12)
+    stappen(spel, RECHTS, 18)
+    prisma_zet(spel, 66, 38, 2)
+    a = spel.lees(*toestand)
+    stappen(spel, VUUR | OP, 14)
+    stappen(spel, RECHTS, 18)
+    stappen(spel, NEER, 14)                            # (76, 45): dicht
+    tot(spel, "pr_aan", 0, 10)
+    spel.houd(NIETS, 4)
+    b = spel.lees(*toestand)
+    t = prisma_stand(spel)
+    tekst = hud_tekst(spel)
+    ok = (b["levens"] == a["levens"] + 1 and not t["pr_aan"] and tekst == "EXTRA LIFE!" and b["geclaimd"] == 470
+          and score_int(b) - score_int(a) == 2660)
+    check("5. een leven", ok, f"levens {a['levens']} -> {b['levens']}, melding '{tekst}', {t}")
+    prisma_uit(spel)
+    spel.foto("leven")
+    # 6. punten: een smal vak langs de rechterrand (kolom 77-78, rij 39-44), het gele prisma op de lijn
+    stappen(spel, RECHTS, 1)                           # (77, 45)
+    prisma_zet(spel, 77, 41, 1)
+    a = spel.lees(*toestand)
+    stappen(spel, VUUR | OP, 6)                        # (77, 39): over (77, 41)
+    stappen(spel, RECHTS, 1)                           # (78, 39)
+    stappen(spel, NEER, 6)                             # (78, 45): dicht
+    tot(spel, "pr_aan", 0, 10)
+    spel.houd(NIETS, 4)
+    b = spel.lees(*toestand)
+    t = prisma_stand(spel)
+    tekst = hud_tekst(spel)
+    ok = (score_int(b) - score_int(a) == 5120 and not t["pr_aan"] and tekst == "BONUS 5000!" and
+          b["geclaimd"] == 482 and b["levens"] == a["levens"])
+    check("6. punten", ok, f"score {a['score']} -> {b['score']}, melding '{tekst}', geclaimd {b['geclaimd']}, {t}")
+    spel.foto("punten")
+    spel.houd(NIETS, 160)
+    check("   melding weg", hud_tekst(spel) == "GOAL 75%", f"HUD '{hud_tekst(spel)}'")
+    print(f"{sum(goed)} van de {len(goed)} controles goed")
+
+
 AANTAL = 8
 
 
@@ -744,12 +936,12 @@ def main():
     ap.add_argument("--uit", default=str(ROOT / "build" / "test"))
     ap.add_argument("--level", type=int, default=1, help="scenario spoor: op dit level (1-8)")
     ap.add_argument("--scenario", default="standaard", choices=["standaard", "overgang", "groot", "laden", "alle", "terugval", "spoor",
-                                                         "jager"])
+                                                         "jager", "prisma"])
     a = ap.parse_args()
     spel = Spel(a.uit)
     try:
         {"standaard": standaard, "overgang": overgang, "groot": groot, "laden": laden, "alle": alle,
-         "terugval": terugval, "spoor": lambda s: spoor(s, a.level), "jager": jager}[a.scenario](spel)
+         "terugval": terugval, "spoor": lambda s: spoor(s, a.level), "jager": jager, "prisma": prisma}[a.scenario](spel)
     finally:
         spel.stop()
 

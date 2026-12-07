@@ -336,6 +336,7 @@ door:   jsr speler_stap
         jsr jager_stap
         lda dood
         bne sterft
+        jsr prisma_stap
         jsr sprites_zetten
         lda gewonnen
         bne klaar
@@ -514,6 +515,7 @@ laad_level: {
         jsr speler_init
         jsr vijanden_init
         jsr jager_init
+        jsr prisma_init
         jsr sprites_init
         jmp hud_teken
 }
@@ -523,6 +525,7 @@ laad_level: {
 #import "src/vijand.asm"
 #import "src/jager.asm"
 #import "src/scherm.asm"
+#import "src/prisma.asm"
 #import "src/geluid.asm"
 #import "src/data.asm"
 #import "src/schijf.asm"

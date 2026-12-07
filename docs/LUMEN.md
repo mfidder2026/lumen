@@ -20,6 +20,10 @@ gesplitst scherm.
 - Over de rand loopt de **jager**, een knipperende ster. Staat hij op jouw cel, dan ben je ook een leven
   kwijt; op de rand ben je dus niet meer vanzelf veilig. Snijden brengt je bij hem weg: in het donker en
   op je lijn komt hij niet (zie "De jager" hieronder).
+- Af en toe verschijnt een **prisma** in het donker, een geslepen steentje. Claim het stuk waar het in
+  staat en je krijgt wat zijn kleur belooft: **lichtblauw** = de kern, de vonken en de jager bevriezen
+  5 seconden, **geel** = 5000 punten, **groen** = een leven erbij. Na 10 seconden knippert het weg (zie
+  "Het prisma" hieronder).
 - 8 levels met elk een eigen beeld; daarna opnieuw, sneller. Per level meer en snellere vonken (hooguit
   vier) en een snellere jager.
 - Besturing: joystick poort 2, de cursortoetsen (pijltjes) of W A S D, met SPATIE als vuur. P = pauze,
@@ -34,7 +38,7 @@ gesplitst scherm.
 | Snijlijn | code `%11`; zolang de lijn door een vakje loopt is het kleur-RAM daar wit, daarna komt de beeldkleur terug uit `KLEURKOPIE`. Lichte beeldpunten met `%11` in zo'n vakje krijgen zolang de naaste andere kleur van het vakje, tenzij wit er het dichtst bij ligt (zie hieronder) |
 | HUD | twee tekstregels (rij 23–24) in het eigen font (`$c800`), met een kleurverloop door de letters |
 | Split | raster-IRQ op lijn 234 → tekstmodus (`$d018 = $02`), dan per lijn `$d021`, op lijn 251 → bitmap (`$d018 = $08`) |
-| Sprites | 0 = speler, 1 = de kern (multicolor, 2×2 vergroot), 2–5 = vonken, 6 = de jager, 7 = de lont |
+| Sprites | 0 = speler, 1 = de kern (multicolor, 2×2 vergroot), 2–5 = vonken, 6 = de jager, 7 = de lont als die brandt, anders het prisma |
 
 ### Het font
 
@@ -107,11 +111,33 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 - Knippert tussen wit, geel, oranje, rood en zwart, zodat hij op elk stuk beeld te zien is. Er zijn maar
   acht sprites; voor de jager gaat de vijfde vonk eraf.
 
+## Het prisma
+
+`src/prisma.asm`, de getallen in `src/kaart.asm` (`PR_...`, `STILDUUR`).
+
+- **Komen en gaan:** 400–655 beelden (8–13 s) na het vorige verschijnt er een op een willekeurige open
+  cel, niet tegen de rand (kolom 2–77, rij 2–43) en minstens 12 cellen (|dx| + |dy|) van de speler. Het
+  blijft 500 beelden (10 s) staan; de laatste 100 knippert het snel aan en uit, dan is het weg en begint
+  het wachten opnieuw. De plek komt uit `rnd_vers` (acht keer `rnd8`): `rnd8` schuift maar één bit per
+  keer, en twee getallen direct na elkaar zouden de prisma's op een schuine lijn zetten.
+- **Soort:** 4 op 8 bevriezen (lichtblauw), 3 op 8 punten (geel), 1 op 8 een leven (lichtgroen). Het
+  knippert in die kleur, om de 32 beelden even wit.
+- **Pakken:** na elke vulling kijkt `prisma_claim` naar zijn cel. Is die licht (het stuk is geclaimd, of
+  je lijn liep er zelf overheen), dan is het van jou: een eigen geluid en een melding van 14 tekens in de
+  HUD op de plek van `GOAL 75%` (`FROZEN!`, `BONUS 5000!`, `EXTRA LIFE!`), die na 3 s (bevriezen: 5 s)
+  weer `GOAL 75%` wordt. Met 9 levens krijg je bij groen de punten. Gaat de lijn eroverheen maar wordt
+  die gewist (lont, een leven kwijt), dan blijft het prisma gewoon staan.
+- **Bevriezen:** zolang `bevroren` loopt, bewegen de kern, de vonken en de jager niet, maar raken ze nog
+  wel: snijd je door een bevroren vonk, dan ben je een leven kwijt. Ze worden ijsblauw (kern lichtblauw
+  met witte stekels en een blauw oog); daarna zet `sprites_init` de gewone kleuren terug. De lont brandt
+  gewoon door.
+- **Sprite 7:** de lont en het prisma delen die. Brandt de lont, dan is het prisma zolang onzichtbaar.
+
 ## Geheugen
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$4499` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$4789` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
@@ -120,7 +146,7 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 | `$9000` | `BEZET`: de buur rechtsonder van cel (79, 45), voor `is_rand` |
 | `$9100–$9fff` | ringbuffer van de vulling |
 | `$a000–$bcbf` | het beeld van het huidige level (onder de BASIC-ROM) |
-| `$c000–$c7ff` | scherm, spritepointers, spritevormen (10 van de 16 blokken) |
+| `$c000–$c7ff` | scherm, spritepointers, spritevormen (12 van de 16 blokken) |
 | `$c800–$c9ff` | tekenset: het eigen font, omgekeerd |
 | `$ca00–$caff` | sectorbuffer van de snellader |
 | `$e000–$ff3f` | bitmap (onder de KERNAL-ROM) |
@@ -243,6 +269,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `src/speler.asm` | invoer, bewegen, snijden, lont |
 | `src/vijand.asm` | kern en vonken, botsingen, sprites |
 | `src/jager.asm` | de jager over de rand: lopen, raken, springen na een vulling of een leven kwijt |
+| `src/prisma.asm` | het prisma: komen en gaan, pakken na een vulling, bevriezen, de melding in de HUD |
 | `src/scherm.asm` | LZ-decoder, beelden uitpakken (drie stromen), kleur-RAM, HUD |
 | `src/schijf.asm` | een levelbeeld van de diskette laden: snellader (C64- en 1541-kant) met terugval op de KERNAL; de laadmelding |
 | `src/geluid.asm` | SID-effecten en drie eigen melodietjes |
@@ -250,7 +277,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `tools/beelden.py` | de negen scènes (vormen, materialen, licht, hemel) en per scène welke kleurladders |
 | `tools/render3d.py` | kleine raymarcher in numpy: afstandsvelden, schaduw, AO, wolken, water, mist |
 | `tools/c64omzet.py` | RGB → multicolor-bitmap: kleurladders, gladstrijken, banden met raster op de overgang, randen |
-| `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 10 sprites en het font → `data/lumen/` |
+| `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 12 sprites en het font → `data/lumen/` |
 | `tools/lettertype.py` | het eigen font (64 tekens) en een voorbeeldplaatje met de kleurverlopen |
 | `tools/speeltest.py` | start de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
 
@@ -269,6 +296,7 @@ ECHTEDRIVE=1 python3 tools/speeltest.py --scenario alle    # alle acht levels la
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario terugval   # verkeerde plek in de tabel, 1541 twee keer gereset
 python3 tools/speeltest.py --scenario spoor --level 3         # de lijn naast licht: elk beeldpunt nalezen
 python3 tools/speeltest.py --scenario jager       # de jager: elke stap nagelopen, raken, springen
+python3 tools/speeltest.py --scenario prisma      # het prisma: verschijnen, weg, lont, bevriezen, leven, punten
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ```
 
@@ -276,6 +304,29 @@ Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeeld
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+Het prisma (7 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten; het programma loopt tot `$4789`. De eerste
+  10 spriteblokken zijn byte voor byte gelijk gebleven, de twee vormen van het prisma kwamen erbij.
+- Nieuw scenario `prisma` (level 1, kern stil, vonken en jager uit), 8 van 8 controles goed:
+  1. Zes keer laten verschijnen: elke keer op een open cel, binnen kolom 2–77 en rij 2–43, minstens 12
+     cellen van de speler; sprite 7 aan, op de goede plek, met een van de twee vormen en de goede kleur.
+  2. Bijna om: de kleur wisselt tussen lichtblauw en zwart, daarna is het weg en komt het volgende na
+     400–655 beelden.
+  3. De lijn over het prisma, dan stilstaan: tijdens de lont heeft sprite 7 de vorm en de kleur van de
+     lont; na het leven kwijt staat het prisma er weer, de cel is weer donker.
+  4. Vak 1 om een blauw prisma: `FROZEN!`, kern en jager (snelheid 8) staan 40 beelden stil en zijn
+     ijsblauw; na 5 s beweegt de kern weer, is hij weer paars en staat er weer `GOAL 75%`.
+  5. Vak 2 om een groen prisma: levens 2 → 3, `EXTRA LIFE!`.
+  6. Een smal vak langs de rechterrand, het gele prisma op de lijn zelf: 120 + 5000 punten,
+     `BONUS 5000!`; na 3 s weer `GOAL 75%`.
+- Daarbij gezien: een vulling die bijna het hele veld doorloopt, duurt langer dan 30 beelden. De test
+  wacht daarom tot het prisma gepakt is in plaats van een vast aantal beelden.
+- De oude scenario's zetten het prisma uit (`prisma_uit`): `standaard` 5 van 5, `groot` 2244 cellen in
+  55 beelden (gelijk), `spoor` (level 1) 8 van 8, `jager` 5 van 5, `overgang` helemaal door.
+- Echte 1541-emulatie, `alle`: het programma is ~750 bytes groter; L1–L8 byte voor byte gelijk, met de
+  snellader.
 
 De hoek rechtsonder, en `standaard` op precieze stappen (6 dec 2026):
 
@@ -411,6 +462,7 @@ Eerder:
   de naaste andere kleur (of wit, als dat dichter bij ligt), tot de lijn gesloten of gewist is. Dat
   valt 40 % minder op dan de witte punten van eerst, maar weg is het niet: een vakje heeft maar vier
   kleuren.
-- De jager is alleen door de testdriver bespeeld. Of zijn snelheden per level (en een vonk minder) goed
-  voelen, moet blijken als iemand het echt speelt.
-- Ideeën: power-ups, sneller claimen (twee cellen per byte), highscore op disk.
+- De jager en het prisma zijn alleen door de testdriver bespeeld. Of de snelheden van de jager (en een
+  vonk minder), hoe vaak er een prisma komt en hoe lang bevriezen duurt goed voelen, moet blijken als
+  iemand het echt speelt.
+- Ideeën: sneller claimen (twee cellen per byte), highscore op disk.

@@ -13,7 +13,7 @@
 //   $a000-$bcbf  het beeld van dit level (bitmap, 23 tekenrijen) — onder de BASIC-ROM
 //   $c000-$c3e7  scherm: rij 0-22 = bitmapkleuren, rij 23-24 = tekstregels (HUD)
 //   $c3f8-$c3ff  spritepointers
-//   $c400-$c7ff  spritevormen (pointer $10-$1f; $10-$19 in gebruik)
+//   $c400-$c7ff  spritevormen (pointer $10-$1f; $10-$1b in gebruik)
 //   $c800-$c9ff  tekenset: het eigen font, schermcode $00-$3f, omgekeerd (tools/lettertype.py)
 //   $ca00-$caff  sectorbuffer van de snellader
 //   $e000-$ff3f  bitmap (onder de KERNAL-ROM; met $01 = $35 gewoon RAM)
@@ -62,6 +62,17 @@
 .const AANTAL_LEVELS = 8
 .const NVIJ      = 5                     // 0 = de kern, 1..4 = vonken (sprite 6 = de jager)
 
+// het prisma (src/prisma.asm), in beelden
+.const PR_WACHT   = 400                  // tot het volgende prisma (+ 0..255)
+.const PR_DUUR    = 500                  // zo lang blijft het staan
+.const PR_KNIPPER = 100                  // de laatste beelden knippert het snel
+.const PR_AFSTAND = 12                   // niet dichter bij de speler dan dit (|dx| + |dy|)
+.const STILDUUR   = 250                  // bevriezen: 5 seconden
+.const MLDDUUR    = 150                  // de melding bij punten of een leven
+.const PR_STIL    = 0                    // soorten
+.const PR_PUNTEN  = 1
+.const PR_LEVEN   = 2
+
 .errorif DOEL != 2574, "DOEL hoort 2574 te zijn"
 .const HOEKBUUR  = VELD + KH * KW + KW  // $9000: schuin rechtsonder van cel (79, 45), net na het veld
 .errorif HOEKBUUR >= RIJBUF, "veld past niet"
@@ -82,6 +93,7 @@
 .const PTR_LONT    = PTR_SPELER + 5
 .const PTR_SPELER2 = PTR_SPELER + 7
 .const PTR_JAGER   = PTR_SPELER + 8
+.const PTR_PRISMA  = PTR_SPELER + 10
 
 // geluidseffecten (index in sfxtab)
 .const SFX_TIK   = 0
@@ -90,6 +102,7 @@
 .const SFX_VANG  = 3
 .const SFX_LONT  = 4
 .const SFX_KLIK  = 5
+.const SFX_PRISMA = 6
 
 // melodieën
 .const MZ_TITEL    = 0
@@ -102,7 +115,7 @@
 .const BER_EXTRA   = 2
 .const BER_OVER    = 3
 .const BER_PAUZE   = 4
-.const AANTAL_TEKSTEN = 8
+.const AANTAL_TEKSTEN = 9
 
 // kleuren
 .const ZWART = 0
