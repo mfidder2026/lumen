@@ -384,10 +384,14 @@ buurofs: .byte 0, 1, 2, KW, KW + 2, 2 * KW, 2 * KW + 1, 2 * KW + 2
 
 // ---- claimen ---------------------------------------------------------------------
 // 1. de snijlijn wordt licht; 2. vloedvulling vanuit de kern over open cellen (BEZOCHT);
-// 3. elke open cel die de kern niet bereikt wordt licht, BEZOCHT wordt weer OPEN.
+// 3. elke open cel die de kern niet bereikt wordt licht, BEZOCHT wordt weer OPEN. De nieuwe lichte
+// cellen worden geteld (nieuw) en pas aan het eind opgeteld bij geclaimd en de score (punten_bij).
 sluit_spoor: {
         lda frame
         sta vulstart
+        lda #0
+        sta nieuw
+        sta nieuw + 1
         ldx #0
 lijn:   cpx slen
         beq lijnklaar
@@ -400,8 +404,10 @@ lijn:   cpx slen
         jsr cel_zet
         jsr toon_kunst
         jsr kleur_terug
-        jsr tel_cel
-        ldx tmp3
+        inc nieuw
+        bne geteld
+        inc nieuw + 1
+geteld: ldx tmp3
         inx
         jmp lijn
 lijnklaar:
@@ -412,16 +418,10 @@ lijnklaar:
         jsr kern_cel
         jsr cel_lees
         bne geenvloed                      // hoort niet: dan alleen de lijn
-        lda cc
-        clc
-        adc zp_p
-        sta zp_t
-        lda zp_p + 1
-        adc #0
-        sta zp_t + 1
-        jsr vloed
+        jsr vloed                          // vanuit (cc, cr)
         jsr claim_scan
 geenvloed:
+        jsr punten_bij
         jsr vonken_vangen
         jsr jager_na_claim
         jsr prisma_claim
@@ -443,26 +443,71 @@ nietklaar:
         jmp sfx
 }
 
-// een cel licht erbij: teller + 10 punten
-tel_cel: {
-        inc geclaimd
-        bne geenover
-        inc geclaimd + 1
-geenover:
-        sed
+// geclaimd += nieuw; score += 10 * nieuw. nieuw (hooguit 3432) eerst naar BCD: 16 keer verdubbelen in
+// decimale modus (pb0/pb1 = vier cijfers), dan een cijfer opschuiven en optellen.
+punten_bij: {
+        lda geclaimd
         clc
-        lda score
-        adc #$10
+        adc nieuw
+        sta geclaimd
+        lda geclaimd + 1
+        adc nieuw + 1
+        sta geclaimd + 1
+        lda #0
+        sta pb0
+        sta pb1
+        ldx #16
+        sed
+bcd:    asl nieuw
+        rol nieuw + 1
+        lda pb0
+        adc pb0
+        sta pb0
+        lda pb1
+        adc pb1
+        sta pb1
+        dex
+        bne bcd
+        lda pb1                            // x 10: pb1 pb0 = d3 d2 | d1 d0 -> d3 | d2 d1 | d0 0
+        asl                                // (eerst schuiven: dat raakt de carry, het optellen niet)
+        asl
+        asl
+        asl
+        sta pb2
+        lda pb0
+        lsr
+        lsr
+        lsr
+        lsr
+        ora pb2
+        sta pb2                            // d2 d1
+        lda pb1
+        lsr
+        lsr
+        lsr
+        lsr
+        sta pb1                            // 0 d3
+        lda pb0
+        asl
+        asl
+        asl
+        asl                                // d0 0
+        clc
+        adc score
         sta score
-        lda score + 1
-        adc #0
+        lda pb2
+        adc score + 1
         sta score + 1
-        lda score + 2
-        adc #0
+        lda pb1
+        adc score + 2
         sta score + 2
         cld
         rts
 }
+pb0:    .byte 0
+pb1:    .byte 0
+pb2:    .byte 0
+nieuw:  .word 0                            // cellen die bij deze vulling licht werden
 
 // cc/cr = cel onder het midden van de kern
 kern_cel: {
@@ -486,90 +531,152 @@ kern_cel: {
         rts
 }
 
-// vloedvulling vanuit celadres zp_t (breedte eerst, ringbuffer van 3,75 KB: $9000 hoort bij het veld)
+// Vloedvulling vanuit (cc, cr) over open cellen, die BEZOCHT worden; regel voor regel. Een stapel
+// zaadjes (rij, kolom): per zaadje de hele open strook in die rij (eerst naar links, dan naar rechts),
+// en in de rij erboven en eronder één zaadje per open stuk dat aan de strook grenst. Ongeveer 45 cycli
+// per cel (de vulling met een rij van celadressen kostte er 215). Is de stapel vol, dan wordt een zaadje
+// overgeslagen (vl_vol); vl_herstel zoekt daarna de open cellen naast bezochte op en de vulling gaat door.
 vloed: {
-        ldy #0
-        lda #BEZOCHT
-        sta (zp_t), y
-        lda #<RIJBUF
-        sta zp_qr
-        sta zp_qw
-        lda #>RIJBUF
-        sta zp_qr + 1
-        sta zp_qw + 1
-        lda zp_t
-        sta (zp_qw), y
-        iny
-        lda zp_t + 1
-        sta (zp_qw), y
-        jsr qw_door
-lus:    lda zp_qr
-        cmp zp_qw
-        bne niet_leeg
-        lda zp_qr + 1
-        cmp zp_qw + 1
-        bne niet_leeg
-        rts
-niet_leeg:
-        ldy #0                             // zp_p = cel - KW: dan boven = +0, links = +79,
-        lda (zp_qr), y                     // rechts = +81, onder = +160
-        sec
-        sbc #KW
+        lda #0
+        sta vl_vol
+        sta vl_sp
+        lda cr
+        ldy cc
+        jsr zaai
+pak:    ldx vl_sp
+        beq leeg
+        dex
+        stx vl_sp
+        ldy STAPELK, x
+        lda STAPELR, x
+        sta vl_r
+        tax
+        lda veldlo, x
         sta zp_p
-        iny
-        lda (zp_qr), y
-        sbc #0
+        lda veldhi, x
         sta zp_p + 1
-        lda zp_qr
-        clc
-        adc #2
-        sta zp_qr
-        bcc gelezen
-        inc zp_qr + 1
-        lda zp_qr + 1
-        cmp #>RIJEIND
-        bne gelezen
-        lda #>RIJBUF
-        sta zp_qr + 1
-gelezen:
-        ldy #0
-        jsr probeer
-        ldy #KW - 1
-        jsr probeer
-        ldy #KW + 1
-        jsr probeer
-        ldy #2 * KW
-        jsr probeer
-        jmp lus
-
-probeer:
         lda (zp_p), y
-        bne terug
-        lda #BEZOCHT
-        sta (zp_p), y
-        tya
-        clc
-        adc zp_p
-        ldy #0
-        sta (zp_qw), y
-        lda zp_p + 1
-        adc #0
+        bne pak                            // al gevuld
+        lda veldlo - 1, x                  // de rij erboven en eronder (zaadjes liggen in rij 1..KH-2)
+        sta zp_u
+        lda veldhi - 1, x
+        sta zp_u + 1
+        lda veldlo + 1, x
+        sta zp_t
+        lda veldhi + 1, x
+        sta zp_t + 1
+links:  dey                                // naar het begin van de strook (de rand is nooit open)
+        lda (zp_p), y
+        beq links
         iny
-        sta (zp_qw), y
-qw_door:
-        lda zp_qw
-        clc
-        adc #2
-        sta zp_qw
-        bcc terug
-        inc zp_qw + 1
-        lda zp_qw + 1
-        cmp #>RIJEIND
-        bne terug
-        lda #>RIJBUF
-        sta zp_qw + 1
-terug:  rts
+        lda #0
+        sta vl_boven                       // 1 = het open stuk erboven heeft al een zaadje
+        sta vl_onder
+strook: lda #BEZOCHT
+        sta (zp_p), y
+        lda (zp_u), y
+        bne bdicht
+        lda vl_boven
+        bne bklaar
+        inc vl_boven
+        ldx vl_r
+        dex
+        txa
+        jsr zaai
+        jmp bklaar
+bdicht: lda #0
+        sta vl_boven
+bklaar: lda (zp_t), y
+        bne odicht
+        lda vl_onder
+        bne oklaar
+        inc vl_onder
+        ldx vl_r
+        inx
+        txa
+        jsr zaai
+        jmp oklaar
+odicht: lda #0
+        sta vl_onder
+oklaar: iny
+        lda (zp_p), y
+        beq strook
+        jmp pak
+leeg:   lda vl_vol
+        beq klaar
+        jsr vl_herstel
+        jmp pak
+klaar:  rts
 }
+
+// A = rij, Y = kolom: op de stapel (Y blijft heel)
+zaai: {
+        ldx vl_sp
+        cpx #STAPELMAX
+        bcs vol
+        sta STAPELR, x
+        tya
+        sta STAPELK, x
+        inc vl_sp
+        rts
+vol:    lda #1
+        sta vl_vol
+        rts
+}
+
+// na een volle stapel: elke open cel met een bezochte buur wordt een zaadje (tot de stapel weer vol is)
+vl_herstel: {
+        lda #0
+        sta vl_vol
+        ldx #1
+rij:    stx vl_r
+        lda veldlo, x
+        sta zp_p
+        lda veldhi, x
+        sta zp_p + 1
+        lda veldlo - 1, x
+        sta zp_u
+        lda veldhi - 1, x
+        sta zp_u + 1
+        lda veldlo + 1, x
+        sta zp_t
+        lda veldhi + 1, x
+        sta zp_t + 1
+        ldy #1
+kol:    lda (zp_p), y
+        bne volgende
+        lda (zp_u), y
+        bmi zaad
+        lda (zp_t), y
+        bmi zaad
+        dey
+        lda (zp_p), y
+        iny
+        cmp #BEZOCHT
+        beq zaad
+        iny
+        lda (zp_p), y
+        dey
+        cmp #BEZOCHT
+        bne volgende
+zaad:   lda vl_r
+        jsr zaai
+        lda vl_vol
+        bne uit
+volgende:
+        iny
+        cpy #KW - 1
+        bne kol
+        ldx vl_r
+        inx
+        cpx #KH - 1
+        bne rij
+uit:    rts
+}
+
+vl_sp:  .byte 0                            // aantal zaadjes op de stapel
+vl_r:   .byte 0
+vl_vol: .byte 0                            // 1 = er is een zaadje overgeslagen
 
 claim_scan: {
         lda #1
@@ -583,15 +690,8 @@ rij:    ldx cr
 kol:    lda (zp_p), y
         beq claim
         bpl volgende
-        lda #OPEN
+        lda #OPEN                          // bezocht: weer gewoon open
         sta (zp_p), y
-        jmp volgende
-claim:  lda #BEZET
-        sta (zp_p), y
-        sty cc
-        jsr toon_kunst
-        jsr tel_cel
-        ldy cc
 volgende:
         iny
         cpy #KW - 1
@@ -600,6 +700,60 @@ volgende:
         lda cr
         cmp #KH - 1
         bne rij
+        rts
+claim:  lda #BEZET
+        sta (zp_p), y
+        sty cc
+        inc nieuw
+        bne n1
+        inc nieuw + 1
+n1:     tya                                // even kolom en de buur rechts ook open: samen één
+        lsr                                // bitmapbyte, in één keer getekend
+        bcs enkel
+        iny
+        lda (zp_p), y
+        bne enkel
+        lda #BEZET
+        sta (zp_p), y
+        inc nieuw
+        bne n2
+        inc nieuw + 1
+n2:     jsr teken_paar
+        ldy cc
+        iny
+        jmp volgende
+enkel:  jsr toon_kunst
+        ldy cc
+        jmp volgende
+}
+
+// cel (cc, cr) en die rechts ervan (cc even: samen een hele bitmapbyte) tonen het beeld
+teken_paar: {
+        ldx cr
+        ldy cc
+        lda rijlo, x
+        clc
+        adc kollo, y
+        sta zp_bp
+        sta zp_ap
+        lda rijhi, x
+        adc kolhi, y
+        sta zp_bp + 1
+        sec
+        sbc #>[BITMAP - KUNST]
+        sta zp_ap + 1
+        ldy #0
+        lda (zp_ap), y
+        sta (zp_bp), y
+        iny
+        lda (zp_ap), y
+        sta (zp_bp), y
+        iny
+        lda (zp_ap), y
+        sta (zp_bp), y
+        iny
+        lda (zp_ap), y
+        sta (zp_bp), y
         rts
 }
 

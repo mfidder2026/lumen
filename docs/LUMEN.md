@@ -74,8 +74,18 @@ en `$9000`).
 | `BEZOCHT` ($80) | alleen tijdens de vloedvulling | — |
 
 - **Rand:** een bezette cel met een open buur (ook schuin). Alleen daarover mag je lopen.
-- **Claimen:** lijn → `BEZET`; breedte-eerst-vulling vanuit de cel onder de kern over open cellen
-  (ringbuffer van 3,75 KB op `$9100`, 1920 celadressen); elke open cel die niet bereikt is wordt licht.
+- **Claimen:** lijn → `BEZET`; dan een vulling vanuit de cel onder de kern over open cellen (`vloed`),
+  en elke open cel die niet bereikt is wordt licht (`claim_scan`).
+  - `vloed` vult regel voor regel: een stapel zaadjes (rij, kolom; `$9100`/`$9200`, 255 plaatsen); per
+    zaadje de hele open strook in die rij, en in de rij erboven en eronder één zaadje per open stuk dat
+    eraan grenst. Ongeveer 50 cycli per cel, de breedte-eerst-vulling van eerst kostte er 215. Met
+    alleen lijnen in het veld wordt de stapel hooguit ~30 diep (nagebootst op 400 velden). Raakt hij toch
+    vol, dan wordt het zaadje overgeslagen en zoekt `vl_herstel` daarna elke open cel naast een bezochte
+    op als nieuw zaadje; te testen met `./build.sh lumen.asm -define KLEINESTAPEL` (stapel van 4).
+  - `claim_scan` tekent twee nieuwe cellen naast elkaar in dezelfde bitmapbyte in één keer
+    (`teken_paar`: vier bytes kopiëren in plaats van twee keer maskeren).
+  - De punten komen er pas aan het eind bij (`punten_bij`): het aantal nieuwe cellen in één keer naar
+    BCD en × 10 bij de score, in plaats van per cel een BCD-optelling.
 - **Lichte buren van de lijn:** een vakje van 4×8 is 2×2 cellen. Gaat de lijn erdoor, dan wordt het
   kleur-RAM wit en zouden de lichte beeldpunten met code `%11` daar mee wit worden. `toon_spoor` kiest
   daarom de eerste keer per vakje (`vervanger`): van wit, zwart en de twee kleuren uit het scherm-RAM de
@@ -83,9 +93,9 @@ en `$9000`).
   bytes, berekend door de assembler). Is dat niet wit, dan krijgen die beeldpunten in de lichte cellen
   van het vakje zolang die code (`vakje_licht`). `kleur_terug` (bij sluiten en wissen) zet het kleur-RAM
   terug en tekent die cellen dan opnieuw uit het beeld.
-- **Meting:** een vulling van 2244 cellen (65 %) duurt 55 beelden, ongeveer 1 seconde (de vorige versie:
-  2200 cellen in 54)
-  (`vultijd` in de zeropage; voor het kleurverloop in de HUD was dat 2244 cellen in 51 beelden).
+- **Meting** (monitor-stopwatch, met de IRQ erbij): een klein vak (204 cellen licht, de kern vult er
+  3228) kost 16,6 beelden, eerst 45,4; een groot vak (1700 cellen licht) 18,3, eerst 49,6. Daarvan bij
+  het kleine vak 9,0 de vulling en 5,6 het claimen, bij het grote 5,1 en 10,9; de lijn zelf 2.
 
 ## De jager
 
@@ -137,14 +147,14 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$4789` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$48bc` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
 | `$80ff` | `BEZET`: de buur linksboven van cel (0, 0), voor `is_rand` |
 | `$8100–$8fff` | het veld |
 | `$9000` | `BEZET`: de buur rechtsonder van cel (79, 45), voor `is_rand` |
-| `$9100–$9fff` | ringbuffer van de vulling |
+| `$9100–$92ff` | stapel van de vulling (rijen, kolommen); `$9300–$9fff` is vrij |
 | `$a000–$bcbf` | het beeld van het huidige level (onder de BASIC-ROM) |
 | `$c000–$c7ff` | scherm, spritepointers, spritevormen (12 van de 16 blokken) |
 | `$c800–$c9ff` | tekenset: het eigen font, omgekeerd |
@@ -298,12 +308,30 @@ python3 tools/speeltest.py --scenario spoor --level 3         # de lijn naast li
 python3 tools/speeltest.py --scenario jager       # de jager: elke stap nagelopen, raken, springen
 python3 tools/speeltest.py --scenario prisma      # het prisma: verschijnen, weg, lont, bevriezen, leven, punten
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
+./build.sh lumen.asm -define KLEINESTAPEL         # stapel van de vulling 4 groot: test vl_herstel
 ```
 
 Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeelden niet).
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+Sneller claimen (7 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten (ook met `-define KLEINESTAPEL`); het
+  programma loopt tot `$48bc`.
+- Eerst gemeten waar de tijd zat (monitor-stopwatch per routine in `sluit_spoor`): bij een klein vak
+  35,4 beelden in de breedte-eerst-vulling (215 cycli per cel), bij een groot vak 28,2 in `claim_scan`
+  (± 280 cycli per nieuwe cel: elke cel apart gemaskeerd getekend plus een BCD-optelling).
+- Nu: klein vak 45,4 → 16,6 beelden, groot vak 49,6 → 18,3; `groot` meldt `vultijd` 19 (was 55).
+- De regelvulling eerst in Python nagebootst op 1500 willekeurige velden (lijnen en losse blokjes) en
+  vergeleken met een gewone vulling: 0 verschillen, ook met een stapel van 4 of 1 (dan werkt
+  `vl_herstel`). `punten_bij` voor elk aantal 0–3432 en vier beginscores nagerekend: 0 fouten.
+- Met `-define KLEINESTAPEL` (stapel van 4, dus steeds vol): `standaard` 5 van 5, `spoor` 8 van 8 (elk
+  beeldpunt nagelezen), `groot` klopt.
+- Gewone build: `standaard` 5 van 5 (nu met de controle dat de stapel na de vulling leeg is en de score
+  klopt), `spoor` 8 van 8, `jager` 5 van 5, `prisma` 8 van 8, `overgang` helemaal door. Echte
+  1541-emulatie, `alle`: L1–L8 byte voor byte gelijk, met de snellader.
 
 Het prisma (7 dec 2026):
 
@@ -465,4 +493,7 @@ Eerder:
 - De jager en het prisma zijn alleen door de testdriver bespeeld. Of de snelheden van de jager (en een
   vonk minder), hoe vaak er een prisma komt en hoe lang bevriezen duurt goed voelen, moet blijken als
   iemand het echt speelt.
-- Ideeën: sneller claimen (twee cellen per byte), highscore op disk.
+- Claimen kan nog sneller: `vloed` zonder de vlaggen in het geheugen (vier versies van de lus), en in
+  `claim_scan` bij een hele strook nieuwe cellen de bitmapwijzer doorschuiven in plaats van per paar
+  opnieuw uitrekenen. Samen naar schatting 3–5 beelden minder.
+- Ideeën: highscore op disk.

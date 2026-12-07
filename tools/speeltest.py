@@ -116,16 +116,10 @@ def hoekbuur(spel):
     return c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a:04x}"])).get(a)
 
 
-def ringschrijf(spel):
-    """waar de vulling ophield met schrijven in de ringbuffer (zp_qw)"""
-    d = c64run.dump_bytes(spel.mon.run(["m 000a 000b"]))
-    return d.get(0x0A, 0) | d.get(0x0B, 0) << 8
-
-
 def standaard(spel):
     """titel, level 1, een vak claimen, over de nieuwe rand naar een tweede vak, de lont. De kern staat
-    stil rechts, vonken en jager uit, en de speler zet precies de bedoelde stappen (stappen()). De eerste
-    vulling loopt één keer de ringbuffer rond ($9100-$9fff): daarna moet $9000 nog BEZET zijn."""
+    stil rechts, vonken en jager uit, en de speler zet precies de bedoelde stappen (stappen()). Na de
+    eerste vulling is de stapel van de vloedvulling leeg en $9000 nog BEZET."""
     toestand = ("px", "py", "tekent", "slen", "levens", "pct", "geclaimd", "score", "laadfout")
     controles = []
 
@@ -152,13 +146,11 @@ def standaard(spel):
     stappen(spel, NEER, 12)                            # (24, 45): dicht
     spel.houd(NIETS, 60)
     t = spel.lees(*toestand)
-    rest = KW * KH - 2 * (KW + KH - 2) - 204           # zoveel cellen vult de kern: elk één keer in de rij
-    verwacht = 0x9100 + (2 * rest) % (0xA000 - 0x9100)
-    qw = ringschrijf(spel)
+    vl = spel.lees("vl_sp", "vl_vol")
     controle_s("vak 1", (t["px"], t["py"], t["slen"], t["tekent"], t["geclaimd"]) == (24, 45, 0, 0, 204),
                str(t))
-    controle_s("ringbuffer", qw == verwacht and hoekbuur(spel) == BEZET,
-               f"{rest} cellen gevuld, schrijfwijzer ${qw:04x} (verwacht ${verwacht:04x}), $9000 = {hoekbuur(spel)}")
+    controle_s("vulling", vl == {"vl_sp": 0, "vl_vol": 0} and hoekbuur(spel) == BEZET and t["score"] == "002040",
+               f"stapel {vl}, $9000 = {hoekbuur(spel)}, score {t['score']}")
     spel.foto("geclaimd")
     # over de nieuwe rand om het vak heen naar (58, 45); de onderrand eronder is geen rand meer
     stappen(spel, OP, 12)                              # (24, 33)

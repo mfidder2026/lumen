@@ -9,7 +9,7 @@
 //   $7e00-$7eff  spoor: kolommen      $7f00-$7fff  spoor: rijen  (max. MAXSPOOR cellen)
 //   $8100-$8fff  het veld: 46 rijen x 80 cellen, met een rij BEZET erboven en eronder
 //   $9000        BEZET: de buur rechtsonder van cel (79, 45), voor is_rand
-//   $9100-$9fff  ringbuffer voor de vloedvulling (1920 celadressen)
+//   $9100-$92ff  stapel van de vloedvulling: rijen, kolommen (STAPELMAX zaadjes)
 //   $a000-$bcbf  het beeld van dit level (bitmap, 23 tekenrijen) — onder de BASIC-ROM
 //   $c000-$c3e7  scherm: rij 0-22 = bitmapkleuren, rij 23-24 = tekstregels (HUD)
 //   $c3f8-$c3ff  spritepointers
@@ -39,8 +39,13 @@
 .const SPOORY    = $7f00
 .const VELDBLOK  = $8100
 .const VELD      = $8150
-.const RIJBUF    = $9100                 // ringbuffer van de vulling, per pagina rond tot RIJEIND
-.const RIJEIND   = $a000
+.const STAPELR   = $9100                 // vloedvulling: rij van elk zaadje
+.const STAPELK   = $9200                 // en de kolom
+#if KLEINESTAPEL
+.const STAPELMAX = 4                     // alleen om vl_herstel te testen (./build.sh lumen.asm -define KLEINESTAPEL)
+#else
+.const STAPELMAX = 255
+#endif
 .const LAADBUF   = $5000                 // een level van schijf: drie LZ-stromen (bitmap, scherm, kleur)
 .const KLEURKOPIE = $7a00                // 920 bytes kleur-RAM van het beeld
 .const SEKTORBUF = $ca00                 // snellader: één sector van 256 bytes
@@ -75,8 +80,7 @@
 
 .errorif DOEL != 2574, "DOEL hoort 2574 te zijn"
 .const HOEKBUUR  = VELD + KH * KW + KW  // $9000: schuin rechtsonder van cel (79, 45), net na het veld
-.errorif HOEKBUUR >= RIJBUF, "veld past niet"
-.errorif [RIJBUF & $ff] != 0 || [RIJEIND & $ff] != 0, "ringbuffer hoort op paginagrenzen"
+.errorif HOEKBUUR >= STAPELR, "veld past niet"
 .errorif KLEURKOPIE + 920 > SPOORX, "kleurkopie past niet"
 .errorif [KLEURKOPIE & $ff] != 0, "kleurkopie hoort op een paginagrens"
 
@@ -136,8 +140,8 @@
 .label zp_p      = $02      // veldwijzer
 .label zp_bp     = $04      // bitmapwijzer
 .label zp_ap     = $06      // beeldwijzer (bitmap - $4000)
-.label zp_qr     = $08      // ringbuffer lezen
-.label zp_qw     = $0a      // ringbuffer schrijven
+.label vl_boven  = $08      // vloedvulling: het open stuk erboven heeft al een zaadje
+.label vl_onder  = $09      // en eronder
 .label zp_src    = $0c
 .label zp_dst    = $0e
 .label zp_t      = $10
