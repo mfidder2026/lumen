@@ -13,6 +13,7 @@ import argparse
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -36,7 +37,7 @@ def symbolen():
 
 
 class Spel:
-    def __init__(self, uit):
+    def __init__(self, uit, d64=None):
         self.sym = symbolen()
         self.uit = Path(uit)
         self.uit.mkdir(parents=True, exist_ok=True)
@@ -44,7 +45,12 @@ class Spel:
         log = open(ROOT / "vice.log", "w")
         # de diskette: het spel laadt de levelbeelden zelf (L1..L8). Standaard met de snelle virtuele drive;
         # ECHTEDRIVE=1 emuleert de 1541 echt (trager, maar test het echte seriële laden).
-        d64 = ROOT / "build" / "lumen.d64"
+        # Het spel schrijft er ook op (de topscore, "LUMEN HI"): daarom een eigen kopie van build/lumen.d64,
+        # die stop() weer weggooit. Met d64= een eigen diskette die blijft staan (scenario topscore).
+        self.kopie = None
+        if d64 is None:
+            d64 = self.kopie = self.uit / f"lumen-{os.getpid()}.d64"
+            shutil.copyfile(ROOT / "build" / "lumen.d64", d64)
         drive = ["-drive8truedrive"] if os.environ.get("ECHTEDRIVE") else ["+drive8truedrive", "-trapdevice8"]
         self.vice = subprocess.Popen(
             [c64run.VICE, "-default", "+sound", "-logfile", str(ROOT / "vice.log"), "-remotemonitor",
@@ -108,6 +114,8 @@ class Spel:
             os.killpg(self.vice.pid, 9)
         except OSError:
             pass
+        if self.kopie:
+            self.kopie.unlink(missing_ok=True)
 
 
 def hoekbuur(spel):
@@ -923,13 +931,164 @@ def prisma(spel):
 AANTAL = 8
 
 
+C1541 = Path(c64run.VICE).parent / "c1541"
+
+
+def c1541(d64, *args):
+    return subprocess.run([str(C1541), str(d64), *args], capture_output=True, text=True).stdout
+
+
+def hirecord(score):
+    """het bestand "LUMEN HI" zonder laadadres: "LH", de score (BCD, laag eerst), controle"""
+    t = f"{score:06d}"
+    h = [int(t[4:6], 16), int(t[2:4], 16), int(t[0:2], 16)]
+    return bytes([0x4C, 0x48] + h + [0x5A ^ h[0] ^ h[1] ^ h[2]])
+
+
+def hi_bestand(d64, uit):
+    """de bytes van "LUMEN HI" op de diskette (zonder laadadres), of None"""
+    pad = Path(uit) / "lumen-hi.prg"
+    pad.unlink(missing_ok=True)
+    c1541(d64, "-read", "lumen hi", str(pad))
+    return pad.read_bytes()[2:] if pad.exists() else None
+
+
+def hi_schrijf(d64, uit, data):
+    pad = Path(uit) / "lumen-hi.prg"
+    pad.write_bytes(bytes([0x00, 0x50]) + data)
+    c1541(d64, "-delete", "lumen hi", "-write", str(pad), "lumen hi")
+
+
+def hifout(spel):
+    """de eerste twee tekens van het foutkanaal van de 1541, na het lezen of bewaren"""
+    a = spel.sym["hifout"]
+    d = c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a + 1:04x}"]))
+    return bytes([d.get(a, 0), d.get(a + 1, 0)]).decode("latin-1")
+
+
+def game_over_met(spel, score):
+    """een spel beginnen, de score zetten en met het laatste leven de lont laten branden; wacht tot het
+    spel na game over (en het bewaren van de topscore) weer op de titel staat"""
+    start_level(spel)
+    spel.houd(NIETS, 130)
+    spel.zet("jag_aan", 0)
+    prisma_uit(spel)
+    t = f"{score:06d}"
+    spel.zet("score", int(t[4:6], 16), int(t[2:4], 16), int(t[0:2], 16))
+    spel.zet("levens", 1)
+    spel.houd(VUUR | OP, 2 * 5)                             # snijden en dan stilstaan
+    spel.invoer(NIETS)
+    nieuw = tot(spel, "hinieuw", 1, 30)
+    # 250 beelden "game over", dan het bewaren (IRQ uit, de melding); hinieuw = 2 als het gedaan is.
+    # Niet op de klok wachten: VICE met de echte 1541 loopt soms trager dan echt.
+    gezien = False
+    t0 = time.time()
+    while nieuw and spel.lees("hinieuw")["hinieuw"] != 2 and time.time() - t0 < 90:
+        if not gezien and not irq_aan(spel):
+            gezien = True
+            time.sleep(0.3)
+            spel.foto("topscore-bewaren")
+        time.sleep(0.05)
+    spel.beelden(20)
+    return nieuw and spel.lees("hinieuw")["hinieuw"] == 2, gezien
+
+
+def topscore(uit):
+    """de topscore op de schijf ("LUMEN HI"), met een eigen diskette en vier keer VICE starten:
+    1. nieuwe schijf: topscore 0 (de 1541 meldt 62, niet gevonden); game over met 12340 -> bewaren ("00"),
+       daarna laadt level 1 gewoon (met ECHTEDRIVE=1: de snellader komt terug in de 1541); het bestand klopt
+    2. opnieuw opstarten: topscore 12340 van de schijf
+    3. een kapot bestand (controlebyte fout): topscore 0
+    4. beveiligde schijf (alleen lezen): game over met een hogere score -> "26", het spel gaat gewoon door
+       en het bestand blijft zoals het was"""
+    uit = Path(uit)
+    uit.mkdir(parents=True, exist_ok=True)
+    d64 = uit / f"topscore-{os.getpid()}.d64"
+    shutil.copyfile(ROOT / "build" / "lumen.d64", d64)
+    controles = []
+
+    def check(wat, ok, info=""):
+        controles.append(ok)
+        print(f"{wat}: {'goed' if ok else 'FOUT'} {info}")
+
+    def opstarten():
+        for poging in range(3):                        # VICE laat de monitor soms meteen vallen: opnieuw
+            spel = Spel(uit, d64=d64)
+            try:
+                spel.beelden(60)
+                return spel, spel.lees("hi")["hi"], hifout(spel)
+            except OSError as e:
+                print(f"   (VICE opnieuw starten: {e})")
+                spel.stop()
+                time.sleep(1)
+        raise RuntimeError("VICE start niet")
+
+    try:
+        spel, hi, st = opstarten()
+        try:
+            check("1. nieuwe schijf", (hi, st) == ("000000", "62"), f"hi {hi}, 1541 '{st}'")
+            nieuw, gezien = game_over_met(spel, 12340)
+            t = spel.lees("hi", "drive_bekend", "laadfout")
+            st = hifout(spel)
+            check("   bewaard", nieuw and (t["hi"], st, t["drive_bekend"]) == ("012340", "00", 0),
+                  f"hinieuw {nieuw}, melding gezien {gezien}, {t}, 1541 '{st}'")
+            start_level(spel)
+            check("   level 1 daarna", geladen(spel, 1))
+            spel.houd(NIETS, 100)
+            spel.foto("topscore-level1")
+        finally:
+            spel.stop()
+        data = hi_bestand(d64, uit)
+        check("   het bestand", data == hirecord(12340), f"{data.hex(' ') if data else data}")
+
+        spel, hi, st = opstarten()
+        try:
+            spel.foto("topscore-titel")
+            check("2. opnieuw opgestart", (hi, st) == ("012340", "00"), f"hi {hi}, 1541 '{st}'")
+        finally:
+            spel.stop()
+
+        kapot = bytearray(hirecord(54321))
+        kapot[-1] ^= 1
+        hi_schrijf(d64, uit, bytes(kapot))
+        spel, hi, st = opstarten()
+        try:
+            check("3. kapot bestand", (hi, st) == ("000000", "00"), f"hi {hi}, 1541 '{st}'")
+        finally:
+            spel.stop()
+
+        hi_schrijf(d64, uit, hirecord(500))
+        d64.chmod(0o444)
+        spel, hi, st = opstarten()
+        try:
+            nieuw, gezien = game_over_met(spel, 1000)
+            t = spel.lees("hi", "frame")
+            st = hifout(spel)
+            spel.beelden(10)
+            check("4. beveiligde schijf", hi == "000500" and nieuw and t["hi"] == "001000" and st == "26",
+                  f"bij het opstarten {hi}, daarna {t}, 1541 '{st}', melding gezien {gezien}")
+        finally:
+            spel.stop()
+        d64.chmod(0o644)
+        data = hi_bestand(d64, uit)
+        check("   bestand onveranderd", data == hirecord(500), f"{data.hex(' ') if data else data}")
+    finally:
+        d64.chmod(0o644)
+        d64.unlink(missing_ok=True)
+        (uit / "lumen-hi.prg").unlink(missing_ok=True)
+    print(f"{sum(controles)} van de {len(controles)} controles goed")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--uit", default=str(ROOT / "build" / "test"))
     ap.add_argument("--level", type=int, default=1, help="scenario spoor: op dit level (1-8)")
     ap.add_argument("--scenario", default="standaard", choices=["standaard", "overgang", "groot", "laden", "alle", "terugval", "spoor",
-                                                         "jager", "prisma"])
+                                                         "jager", "prisma", "topscore"])
     a = ap.parse_args()
+    if a.scenario == "topscore":                       # start VICE zelf vier keer, met een eigen diskette
+        topscore(a.uit)
+        return
     spel = Spel(a.uit)
     try:
         {"standaard": standaard, "overgang": overgang, "groot": groot, "laden": laden, "alle": alle,

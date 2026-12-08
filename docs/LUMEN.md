@@ -24,6 +24,8 @@ gesplitst scherm.
   staat en je krijgt wat zijn kleur belooft: **lichtblauw** = de kern, de vonken en de jager bevriezen
   5 seconden, **geel** = 5000 punten, **groen** = een leven erbij. Na 10 seconden knippert het weg (zie
   "Het prisma" hieronder).
+- De **topscore** blijft bewaard: na game over met een nieuwe topscore schrijft het spel hem op de
+  diskette (bestand `LUMEN HI`), bij het opstarten leest het hem terug (zie "De topscore op de schijf").
 - 8 levels met elk een eigen beeld; daarna opnieuw, sneller. Per level meer en snellere vonken (hooguit
   vier) en een snellere jager.
 - Besturing: joystick poort 2, de cursortoetsen (pijltjes) of W A S D, met SPATIE als vuur. P = pauze,
@@ -147,7 +149,7 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$48bc` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$4a7b` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
@@ -240,6 +242,29 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
   eerste sector, klaar). Het zet ook per stap van `schijf_vooruit` de rasterlijn van begin en eind, plus
   het aantal IRQ's dat via de KERNAL kwam. `--scenario alle` laat beide zien.
 
+### De topscore op de schijf
+
+- Het bestand `LUMEN HI` (PRG) bevat 6 bytes: `LH`, de topscore (3 bytes BCD, laag eerst) en een
+  controlebyte (`$5a` EOR de drie scorebytes). Op een nieuwe diskette staat het er niet; dan is de topscore 0.
+- **Lezen** (`hi_laden`, bij het opstarten, vóór `schijf_voorbereiden`): net als `LOAD` kanaal 0 openen
+  (de 1541 zoekt dan een PRG), maar met `TALK`/`ACPTR` hooguit 8 bytes lezen (laadadres + record). Een
+  vreemd bestand met die naam kan dus niets overschrijven. Alleen als het precies 8 bytes zijn, `LH` en de
+  controlebyte kloppen en elke nibble 0–9 is, wordt het de topscore. Daarna leest het spel het
+  foutkanaal (`lees_status`, de eerste twee tekens in `hifout`): ook na `62, FILE NOT FOUND` stopt het
+  lampje van de 1541 dan met knipperen.
+- **Bewaren** (`hi_bewaren`, na game over, alleen bij een echt hogere score; RUN/STOP telt niet als game
+  over): `SAVING HI-SCORE` in beeld, op dezelfde manier als `LOADING LEVEL n` (`schijf_begin` en
+  `schijf_eind`, die `laad_schijf` nu ook gebruikt). Dan `S0:LUMEN HI` op het commandokanaal en het
+  foutkanaal lezen: begint dat niet met `0` (bijvoorbeeld `26, WRITE PROTECT ON`), dan bewaart het spel
+  niets en gaat het gewoon door naar de titel. Anders `SAVE` van het record en nog eens het foutkanaal
+  (`00, OK`). Vervangen met `@0:` doet het spel niet: daar zit in de 1541-DOS een bekende fout in.
+- Na het weggooien en bewaren staat de snellader niet meer in de 1541 (de DOS gebruikt zijn buffers):
+  `drive_bekend` wordt 0 en `laad_schijf` stuurt de drivecode bij het volgende level opnieuw. De tabel
+  met spoor en sector van L1..L8 blijft goed: die bestanden veranderen niet.
+- **Meting (VICE 3.10, echte 1541-emulatie, monitor-stopwatch):** `hi_laden` kost bij het opstarten
+  1,1 s zonder het bestand en 1,4 s met; de 1541 zoekt dan zelf in de directory. Bewaren duurt 4,4 s de
+  eerste keer en 6,4 s als er al een bestand was (weggooien en bewaren schrijven allebei directory en BAM).
+
 ## De beelden
 
 Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
@@ -281,7 +306,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `src/jager.asm` | de jager over de rand: lopen, raken, springen na een vulling of een leven kwijt |
 | `src/prisma.asm` | het prisma: komen en gaan, pakken na een vulling, bevriezen, de melding in de HUD |
 | `src/scherm.asm` | LZ-decoder, beelden uitpakken (drie stromen), kleur-RAM, HUD |
-| `src/schijf.asm` | een levelbeeld van de diskette laden: snellader (C64- en 1541-kant) met terugval op de KERNAL; de laadmelding |
+| `src/schijf.asm` | een levelbeeld van de diskette laden: snellader (C64- en 1541-kant) met terugval op de KERNAL; de laadmelding; de topscore lezen en bewaren (`LUMEN HI`) |
 | `src/geluid.asm` | SID-effecten en drie eigen melodietjes |
 | `src/data.asm` | teksten |
 | `tools/beelden.py` | de negen scènes (vormen, materialen, licht, hemel) en per scène welke kleurladders |
@@ -289,7 +314,7 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `tools/c64omzet.py` | RGB → multicolor-bitmap: kleurladders, gladstrijken, banden met raster op de overgang, randen |
 | `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 12 sprites en het font → `data/lumen/` |
 | `tools/lettertype.py` | het eigen font (64 tekens) en een voorbeeldplaatje met de kleurverlopen |
-| `tools/speeltest.py` | start de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
+| `tools/speeltest.py` | start een kopie van de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
 
 ## Bouwen en testen
 
@@ -307,14 +332,38 @@ ECHTEDRIVE=1 python3 tools/speeltest.py --scenario terugval   # verkeerde plek i
 python3 tools/speeltest.py --scenario spoor --level 3         # de lijn naast licht: elk beeldpunt nalezen
 python3 tools/speeltest.py --scenario jager       # de jager: elke stap nagelopen, raken, springen
 python3 tools/speeltest.py --scenario prisma      # het prisma: verschijnen, weg, lont, bevriezen, leven, punten
+python3 tools/speeltest.py --scenario topscore    # topscore bewaren en teruglezen, kapot bestand, beveiligde schijf
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario topscore   # hetzelfde met de echte 1541 (en de snellader erna)
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ./build.sh lumen.asm -define KLEINESTAPEL         # stapel van de vulling 4 groot: test vl_herstel
 ```
 
 Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeelden niet).
+De testdriver werkt steeds op een kopie van de diskette (het spel schrijft er de topscore op), zodat
+`build/lumen.d64` blijft zoals de build hem maakte; `topscore` start VICE vier keer met een eigen kopie.
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+Topscore op de schijf (7 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten; het programma loopt tot `$4a7b`.
+- Scenario `topscore`, met de snelle virtuele drive én met de echte 1541-emulatie elk 8 van 8: nieuwe
+  diskette → topscore 0 (de 1541 meldt `62`); game over met 12340 → `SAVING HI-SCORE`, `00`, het bestand
+  op de diskette (met `c1541` gelezen) is precies `4c 48 40 23 01 38`; daarna laadt level 1 gewoon (echte
+  1541: de snellader opnieuw in de drive, `drive_bekend` weer 1, laadbuffer klopt). Opnieuw opgestart →
+  topscore 12340 op de titel. Een bestand met een foute controlebyte → 0. Beveiligde diskette (alleen
+  lezen): `26`, niets bewaard, het spel gaat door naar de titel, het bestand blijft hetzelfde.
+- Eerst ging het lezen mis: `lees_status` telde met dezelfde teller als het lezen, en de 13 tekens van
+  `00, OK,00,00` maakten het record ongeldig. En met de echte 1541 kwam er op een beveiligde schijf `63`
+  terug: het weggooien mislukte (26), daarna vond `SAVE` het oude bestand. Nu leest het spel het
+  foutkanaal meteen na het weggooien en bewaart het dan niet.
+- In de grote testronde faalde `topscore` met de echte 1541 één keer op 2 van 8 controles: de test las
+  het resultaat al voor het bewaren (hij wachtte 12 s op de klok, en VICE liep die keer trager). Nu zet
+  het spel `hinieuw` na het bewaren op 2 en wacht de test daarop; daarna met beide drives weer 8 van 8.
+- Alle andere scenario's ongewijzigd goed: `standaard` 5/5, `spoor` 8/8, `jager` 5/5, `prisma` 8/8,
+  `groot` (`vultijd` 19), `laden`, `overgang` (game over met 320 → bewaard, titel met `HI 000320`), en met
+  de echte 1541 `alle` 8/8 en `terugval` 5/5. `build/lumen.d64` bleef na alle tests onveranderd.
 
 Sneller claimen (7 dec 2026):
 
@@ -496,4 +545,8 @@ Eerder:
 - Claimen kan nog sneller: `vloed` zonder de vlaggen in het geheugen (vier versies van de lus), en in
   `claim_scan` bij een hele strook nieuwe cellen de bitmapwijzer doorschuiven in plaats van per paar
   opnieuw uitrekenen. Samen naar schatting 3–5 beelden minder.
-- Ideeën: highscore op disk.
+- De topscore kost bij het opstarten 1,1–1,4 s en bewaren 4,4–6,4 s. Sneller kan met de drivecode:
+  die leest de directory toch al bij het opstarten, dus hij kan ook spoor en sector van `LUMEN HI`
+  onthouden en die sector met de snellader sturen. Bewaren kan dan met één sector in place schrijven
+  (`U2`) in plaats van weggooien en opnieuw bewaren.
+- Er is één topscore, zonder naam; geen lijst met de beste vijf.

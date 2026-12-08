@@ -1,4 +1,5 @@
-// src/schijf.asm — een levelbeeld van de schijf laden: met de eigen snellader, anders met de KERNAL
+// src/schijf.asm — een levelbeeld van de schijf laden: met de eigen snellader, anders met de KERNAL.
+// Onderaan: de topscore lezen en bewaren (bestand "LUMEN HI").
 //
 // Het spel draait zonder KERNAL ($01 = $35) en met een eigen raster-IRQ. Voor het laden gaat de IRQ uit
 // (de KERNAL-ROM zou anders zijn eigen vector op $fffe gebruiken) en de KERNAL even aan. BASIC blijft uit,
@@ -20,6 +21,7 @@
 .const SETLFS = $ffba
 .const SETNAM = $ffbd
 .const LOAD   = $ffd5
+.const SAVE   = $ffd8
 .const LISTEN = $ffb1
 .const SECOND = $ff93
 .const CIOUT  = $ffa8
@@ -49,24 +51,9 @@ laad_schijf: {
         adc #$30                           // PETSCII '1'..'8'
         sta naam + 1
         sta meldcijfer                     // het cijfer in "LEVEL n"
-        jsr muziek_stop
-        jsr geluid_init
-        sei
-        lda #0
-        sta $d01a                          // raster-IRQ uit
-        sta $d015                          // sprites uit
-        lda #$ff
-        sta $d019
-        lda #$3b                           // het hele scherm multicolor-bitmap: geen splitsing nodig
-        sta $d011
-        lda #$18
-        sta $d016
-        lda #D018_BITMAP
-        sta $d018
-        jsr melding_aan
-        lda #$36                           // KERNAL + I/O aan, BASIC uit
-        sta $01
-        jsr kies_drive
+        ldx #<meldtekst
+        ldy #>meldtekst
+        jsr schijf_begin
         jsr snel_laden                     // A = 0 gelukt, 1 mislukt, 2 probeer de KERNAL
         cmp #2
         bne klaar
@@ -85,6 +72,42 @@ laad_schijf: {
         lda #0
         rol                                // C -> bit 0
 klaar:  sta laadfout
+        jsr schijf_eind
+        lda laadfout
+        lsr                                // bit 0 -> C
+        rts
+}
+naam:   .byte $4c, $31                     // "L1" in PETSCII
+drive:  .byte 8
+
+// Voor de KERNAL (laden of de topscore bewaren): muziek, raster-IRQ en sprites uit, het hele scherm
+// multicolor-bitmap (geen splitsing nodig) met onderin de melding X/Y (schermcodes, $ff aan het eind,
+// even lang als meldtekst). Daarna KERNAL + I/O aan, BASIC uit, en drive = het apparaat.
+schijf_begin: {
+        stx melding_aan.letter + 1
+        sty melding_aan.letter + 2
+        jsr muziek_stop
+        jsr geluid_init
+        sei
+        lda #0
+        sta $d01a                          // raster-IRQ uit
+        sta $d015                          // sprites uit
+        lda #$ff
+        sta $d019
+        lda #$3b
+        sta $d011
+        lda #$18
+        sta $d016
+        lda #D018_BITMAP
+        sta $d018
+        jsr melding_aan
+        lda #$36
+        sta $01
+        jmp kies_drive
+}
+
+// en weer terug: KERNAL uit, de HUD-regels terug, de raster-IRQ aan
+schijf_eind: {
         sei
         lda #$35
         sta $01
@@ -101,12 +124,8 @@ klaar:  sta laadfout
         lda #$ff
         sta $d019
         cli
-        lda laadfout
-        lsr                                // bit 0 -> C
         rts
 }
-naam:   .byte $4c, $31                     // "L1" in PETSCII
-drive:  .byte 8
 
 // het apparaat waarvan het spel kwam ($ba), anders 8
 kies_drive: {
@@ -1000,7 +1019,7 @@ bewaar: lda SCHERM + 920, x
         lda #>[BITMAP + MELDRIJ * 320 + MELDKOL * 8]
         sta zp_dst + 1
         ldx #0
-letter: lda meldtekst, x
+letter: lda meldtekst, x                   // (schijf_begin zet hier de tekst neer)
         cmp #$ff
         bne teken
         rts
@@ -1118,4 +1137,209 @@ wis:    sta BITMAP + 23 * 320, x
 meldtekst: .text "LOADING LEVEL "
 meldcijfer: .text "1"
 meldeind:  .byte $ff
+hitekst:   .text "SAVING HI-SCORE"
+           .byte $ff
+.errorif * - hitekst != meldeind + 1 - meldtekst, "de meldingen zijn even lang (MELDKOL)"
 hudbewaar: .fill 80, 0
+
+// ---- de topscore op de schijf ------------------------------------------------------------------
+// Het bestand "LUMEN HI" (PRG) is 6 bytes: "LH", de topscore (3 bytes BCD, laag eerst) en een controle-
+// byte. Op een nieuwe schijf staat het er niet: dan is de topscore 0. Lezen en schrijven gaan met de
+// KERNAL (het zijn maar een paar bytes); daarna staat de snellader niet meer in de 1541 (de DOS gebruikt
+// zijn buffers), dus laadt laad_schijf hem de volgende keer opnieuw.
+.const HIMERK1 = $4c                       // "LH" in PETSCII
+.const HIMERK2 = $48
+.const HILEN   = 6                         // zonder het laadadres
+
+// Bij het opstarten (interrupts uit, $01 = $35): "LUMEN HI" lezen. Klopt het, dan is dat de topscore.
+// Net als LOAD: kanaal 0 openen (de 1541 zoekt dan een PRG), lezen, sluiten. Hooguit 2 + HILEN bytes, dus
+// een vreemd bestand met die naam kan niets overschrijven.
+hi_laden: {
+        lda #$36
+        sta $01
+        jsr kies_drive
+        lda #0
+        sta ST
+        lda drive
+        jsr LISTEN
+        lda #$f0                           // OPEN kanaal 0
+        jsr SECOND
+        lda ST
+        bmi weg                            // geen apparaat
+        jsr hi_naam
+        jsr UNLSN
+        lda #0
+        sta ST
+        sta hi_i
+        lda drive
+        jsr TALK
+        lda #$60
+        jsr TKSA
+lees:   jsr ACPTR
+        ldx hi_i
+        sta hibuf, x
+        inc hi_i
+        lda ST                             // $40 = de laatste byte; $02 bij de eerste = niet gevonden
+        bne op
+        lda hi_i
+        cmp #2 + HILEN
+        bne lees
+op:     jsr UNTLK
+        lda drive                          // CLOSE kanaal 0
+        jsr LISTEN
+        lda #$e0
+        jsr SECOND
+        jsr UNLSN
+        lda hi_i
+        cmp #2 + HILEN
+        bne status
+        jsr hi_controle
+        bcs status
+        ldx #2
+over:   lda hibuf + 4, x
+        sta hi, x
+        dex
+        bpl over
+status: jsr lees_status                    // ook bij "62, FILE NOT FOUND": dan stopt het lampje met knipperen
+klaar:  lda #$35
+        sta $01
+        rts
+weg:    jsr UNLSN
+        jmp klaar
+}
+
+// Na game over met een nieuwe topscore: "LUMEN HI" weggooien (S0:) en opnieuw bewaren. Mislukt het
+// (schijf beveiligd, geen apparaat), dan gaat het spel gewoon door; hifout zegt wat de 1541 meldde
+// ("??" = geen apparaat). Het bestand vervangen met "@0:" kan ook, maar daar zit in de 1541 een fout in.
+hi_bewaren: {
+        ldx #<hitekst
+        ldy #>hitekst
+        jsr schijf_begin
+        lda #HIMERK1                       // het record: "LH", topscore, controle
+        sta hibuf + 2
+        lda #HIMERK2
+        sta hibuf + 3
+        ldx #2
+rec:    lda hi, x
+        sta hibuf + 4, x
+        dex
+        bpl rec
+        jsr hi_som
+        sta hibuf + 7
+        lda #$3f                           // "??": nog geen antwoord van de 1541
+        sta hifout
+        sta hifout + 1
+        jsr kanaal15
+        bcs klaar                          // geen apparaat
+        lda #0
+        sta drive_bekend                   // de DOS gaat de buffers van de snellader gebruiken
+        jsr hi_naam_vanaf                  // A = 0: "S0:LUMEN HI"
+        jsr UNLSN
+        jsr lees_status                    // "01, FILES SCRATCHED" (ook als het er niet was); 26 = beveiligd
+        lda hifout
+        cmp #$30
+        bne klaar                          // dan ook niet bewaren
+        lda #0
+        jsr SETMSG
+        lda #1
+        ldx drive
+        ldy #0
+        jsr SETLFS
+        lda #hinaam_eind - hinaam
+        ldx #<hinaam
+        ldy #>hinaam
+        jsr SETNAM
+        lda #<[hibuf + 2]                  // SAVE van (zp_src) tot X/Y
+        sta zp_src
+        lda #>[hibuf + 2]
+        sta zp_src + 1
+        lda #zp_src
+        ldx #<[hibuf + 2 + HILEN]
+        ldy #>[hibuf + 2 + HILEN]
+        jsr SAVE
+        jsr lees_status                    // "00, OK" als het gelukt is
+klaar:  jmp schijf_eind
+}
+
+// C = 0: hibuf (na het laadadres) is een goed record
+hi_controle: {
+        lda hibuf + 2
+        cmp #HIMERK1
+        bne fout
+        lda hibuf + 3
+        cmp #HIMERK2
+        bne fout
+        jsr hi_som
+        cmp hibuf + 7
+        bne fout
+        ldx #2                             // en echte BCD: elke nibble 0-9
+bcd:    lda hibuf + 4, x
+        cmp #$a0
+        bcs fout
+        and #$0f
+        cmp #10
+        bcs fout
+        dex
+        bpl bcd
+        clc
+        rts
+fout:   sec
+        rts
+}
+
+// A = de controlebyte van de topscore in hibuf + 4..6
+hi_som: {
+        lda #$5a
+        eor hibuf + 4
+        eor hibuf + 5
+        eor hibuf + 6
+        rts
+}
+
+// de naam "LUMEN HI" naar de 1541 (of met A = 0: "S0:LUMEN HI"); LISTEN staat al
+hi_naam:
+        lda #hinaam - hiwis
+hi_naam_vanaf: {
+        sta hi_i
+lus:    ldx hi_i
+        lda hiwis, x
+        jsr CIOUT
+        inc hi_i
+        lda hi_i
+        cmp #hinaam_eind - hiwis
+        bne lus
+        rts
+}
+
+// Het foutkanaal lezen ("00, OK,00,00" of bijv. "26,WRITE PROTECT ON,..."); de eerste twee tekens in
+// hifout. Daarna is de fout gemeld en stopt het lampje van de 1541 met knipperen. (Gebruikt hi_i.)
+lees_status: {
+        lda #0
+        sta ST
+        sta hi_i
+        lda drive
+        jsr TALK
+        lda #$6f
+        jsr TKSA
+lus:    jsr ACPTR
+        ldx hi_i
+        cpx #2
+        bcs verder
+        sta hifout, x
+verder: inc hi_i
+        lda ST
+        bne klaar
+        lda hi_i
+        cmp #60                            // nooit eindeloos
+        bne lus
+klaar:  jmp UNTLK
+}
+
+.encoding "petscii_upper"
+hiwis:  .text "S0:"
+hinaam: .text "LUMEN HI"
+hinaam_eind:
+.encoding "screencode_upper"
+hibuf:  .fill 2 + HILEN, 0                 // laadadres + record
+hi_i:   .byte 0
+hifout: .byte 0, 0                         // de eerste twee tekens van het foutkanaal (PETSCII)

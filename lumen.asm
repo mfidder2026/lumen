@@ -110,6 +110,7 @@ spr:    lda sprdata, x
         sta rnd
         lda #$5a
         sta rnd + 1
+        jsr hi_laden                       // de topscore van de schijf ("LUMEN HI"), als die er is
         jsr schijf_voorbereiden            // drivecode en spoor/sector van de levels, nu de motor nog draait
         jsr geluid_init
         jsr beeld_uit
@@ -473,7 +474,8 @@ zelfde: sed
 game_over: {
         lda #0
         sta $d015
-        // nieuwe topscore?
+        sta hinieuw
+        // nieuwe topscore? (alleen hoger: gelijk hoeft niet op de schijf)
         lda score + 2
         cmp hi + 2
         bcc geenhi
@@ -485,6 +487,7 @@ game_over: {
         lda score
         cmp hi
         bcc geenhi
+        beq geenhi
 nieuwhi:
         lda score
         sta hi
@@ -492,6 +495,7 @@ nieuwhi:
         sta hi + 1
         lda score + 2
         sta hi + 2
+        inc hinieuw
 geenhi: jsr hud_getallen
         ldx #BER_OVER
         jsr hud_bericht
@@ -500,8 +504,14 @@ geenhi: jsr hud_getallen
         lda #250
         jsr wacht_n
         jsr muziek_stop
+        lda hinieuw
+        beq naar_titel
+        jsr hi_bewaren                     // op de schijf ("SAVING HI-SCORE")
+        inc hinieuw                        // 2: bewaren gedaan (de testdriver wacht hierop)
+naar_titel:
         jmp titel
 }
+hinieuw: .byte 0                           // 1 = nieuwe topscore, 2 = en geprobeerd te bewaren
 
 laad_level: {
         lda level
