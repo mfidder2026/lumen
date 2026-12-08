@@ -1,0 +1,60 @@
+# Bouwt build/lumen.d64 met Kick Assembler 5.25. Bij een tag v* komt de diskette in een release,
+# met de tekst uit docs/releases/<tag>.md (anders een lijstje van de commits).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # alleen gebruikt voor de release bij een tag
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KICKASS_URL: https://theweb.dk/KickAssembler/KickAssembler.zip
+      # KickAss.jar 5.25, dezelfde als op de ontwikkel-mac
+      KICKASS_SHA256: 9592a39336e73a1db8b4a7749256d62d29b113b1c7f0f6c86ea43870ebd9ae1f
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Kick Assembler en zsh
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zsh
+          curl -fsSL -o "$RUNNER_TEMP/ka.zip" "$KICKASS_URL"
+          unzip -q -j -o "$RUNNER_TEMP/ka.zip" '*KickAss.jar' -d "$RUNNER_TEMP/ka"
+          sha256sum "$RUNNER_TEMP/ka/KickAss.jar"
+          echo "$KICKASS_SHA256  $RUNNER_TEMP/ka/KickAss.jar" | sha256sum -c -
+
+      - name: Bouwen
+        env:
+          KICKASS_JAR: ${{ runner.temp }}/ka/KickAss.jar
+        run: |
+          JAVA_EXE="$(command -v java)" ./build.sh lumen.asm
+          sha256sum build/lumen.d64 build/lumen.prg
+
+      - name: Diskette als artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumen-d64
+          path: build/lumen.d64
+          if-no-files-found: error
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cp build/lumen.d64 "lumen-$TAG.d64"
+          if [ -f "docs/releases/$TAG.md" ]; then
+            notes=(--notes-file "docs/releases/$TAG.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$TAG" "lumen-$TAG.d64" --verify-tag --title "LUMEN $TAG" "${notes[@]}"

@@ -1,0 +1,20 @@
+# bouwproducten
+build/
+*.prg
+# de levelbeelden: gemaakt door tools/maakkunst.py, nodig voor de build (.disk in lumen.asm)
+!data/lumen/*.prg
+*.sym
+*.vs
+vice.log
+KickAss.jar
+
+# python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
+
+# testschermshots (groen: vastgelegd per test, tussenstanden niet)
+tests/screenshots/*
+!tests/screenshots/.gitkeep

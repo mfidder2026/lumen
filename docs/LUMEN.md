@@ -2,9 +2,9 @@
 
 **Wat:** een eigen snij-en-claimspel (Qix-genre) voor de Commodore 64, in 6502-assembly met Kick
 Assembler 5.x, PAL. Geen omzetting van een bestaand spel: naam, beelden, sprites, levels, muziek en
-regels zijn voor dit project gemaakt. De pijplijn uit fase 0 (`build.sh`, checker, `tools/c64run.py`)
-wordt hergebruikt; van de oude engine (`volfied.asm`) is niets overgenomen behalve de opzet met een
-gesplitst scherm.
+regels zijn voor dit project gemaakt. Bouwen gaat met `build.sh` (Kick Assembler), testen met
+`tools/speeltest.py` in VICE; GitHub Actions bouwt bij elke push de diskette en maakt bij een tag een
+release (zie "Bouwen en testen").
 
 ## Het spel
 
@@ -336,6 +336,11 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `tools/maakkunst.py` | rendert en zet alle beelden om, comprimeert ze, maakt de 12 sprites en het font → `data/lumen/` |
 | `tools/lettertype.py` | het eigen font (64 tekens) en een voorbeeldplaatje met de kleurverlopen |
 | `tools/speeltest.py` | start een kopie van de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
+| `tools/c64run.py` | VICE starten zonder venster, met de monitor op afstand; `speeltest.py` bouwt erop |
+| `c64beeld.py` | C64-palet en kleurafstanden (Lab) voor de beeldgereedschappen |
+| `build.sh` | syntax-check (als de checker er is) en Kick Assembler → `build/lumen.prg` + `build/lumen.d64` |
+| `.github/workflows/build.yml` | bouwt de diskette op GitHub; bij een tag `v*` ook de release |
+| `docs/releases/` | de tekst bij elke release (`<tag>.md`) |
 
 ## Bouwen en testen
 
@@ -363,6 +368,24 @@ Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeeld
 De testdriver werkt steeds op een kopie van de diskette (het spel schrijft er de topscore op), zodat
 `build/lumen.d64` blijft zoals de build hem maakte; `topscore` start VICE vier keer met een eigen kopie.
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
+
+### Build en release op GitHub
+
+`.github/workflows/build.yml` draait bij elke push naar `main`, bij een pull request en met de hand
+(Actions → build → Run workflow). Hij haalt Kick Assembler 5.25 van theweb.dk, controleert de SHA-256 van
+`KickAss.jar` (dezelfde jar als op de ontwikkel-mac), bouwt met `./build.sh lumen.asm` en zet
+`build/lumen.d64` als artefact `lumen-d64` bij de run. De beelden in `data/lumen/` staan in de repo; de
+build rendert ze niet opnieuw.
+
+Een release maken: zet de tekst in `docs/releases/<tag>.md`, commit, en push een tag:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+Dezelfde workflow maakt dan de release `LUMEN v0.2.0` met de diskette als `lumen-v0.2.0.d64`. Zonder
+tekstbestand schrijft GitHub zelf een lijstje van de commits. Kick Assembler 5.14 (de skill) en 5.25 maken
+byte voor byte dezelfde `lumen.prg` en `lumen.d64` (nagegaan op 8 dec 2026).
 
 ## Getest (VICE 3.10)
 
