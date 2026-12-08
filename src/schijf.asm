@@ -37,6 +37,7 @@
 .const D_BEZIG = %00001000                 // CLK laag
 .const D_KLAAR = %00000010                 // DATA laag
 .const MERK1 = $4c                         // merkteken aan het eind van de drivecode ("LU")
+.const D_TABLEN = 18                       // tabel: spoor/sector van L1..L8 en van LUMEN HI
 .const MERK2 = $55
 .function paar(p) {                        // twee bits -> $1800 (een 0-bit = lijn laag trekken)
         .var v = 0
@@ -254,11 +255,11 @@ nietmeten:
         beq tabel
         lda #2                             // de drivecode is al gestopt: de KERNAL mag het proberen
         jmp terug
-tabel:  ldy #0                             // spoor en sector van L1..L8 (0 = niet op de schijf)
+tabel:  ldy #0                             // spoor en sector van L1..L8 en LUMEN HI (0 = niet op de schijf)
 tbyte:  jsr ontvang
         sta ts_tabel, y
         iny
-        cpy #16
+        cpy #D_TABLEN
         bne tbyte
         ldx #100                           // de 1541 laat na de laatste byte nog 150 cycli het laatste
 wacht:  dex                                // bitpaar staan (dat kan op 'klaar' lijken): eerst 500 cycli
@@ -330,7 +331,7 @@ einde:    .byte 0
 overloop: .byte 0
 ddbewaar: .byte 0
 drive_bekend: .byte 0                      // 1 = onze drivecode staat nog in de 1541
-ts_tabel: .fill 16, 0                      // spoor, sector van L1..L8; komt van de 1541 bij de eerste keer
+ts_tabel: .fill D_TABLEN, 0                // spoor, sector van L1..L8 en LUMEN HI ("9"); 0 = niet op de schijf
 
 // meten (bouwen met -define METING): TOD-seconden en -tienden op vijf momenten van snel_laden;
 // tools/speeltest.py --scenario alle laat ze zien
@@ -547,7 +548,8 @@ uit:    rts
 }
 
 // Bij "level gehaald" (motor_vooruit in lumen.asm): de motor van de 1541 alvast laten aanlopen en de kop
-// op het spoor van het volgende level zetten (X = level 0..7). Het laden slaat dan de ~1 s aanloop over;
+// op het spoor van het volgende level zetten (X = level 0..7; 8 = LUMEN HI, bij game over voor het
+// bewaren van de topscore). Het laden slaat dan de ~1 s aanloop over;
 // de 1541 laat de motor na een job nog ~3,8 s draaien. Staat onze drivecode niet (meer) in de 1541, dan
 // gebeurt er niets (en laadt laad_schijf straks de hele code opnieuw). Alleen met de raster-IRQ aan.
 //
@@ -773,8 +775,9 @@ d_vrij: lda $00                            // (alleen de controller-IRQ loopt, A
         bne d_zoek
         jmp d_heeft                        // de eerste sector staat al in de buffer
 
-// de hele directory doorlopen: spoor/sector van elk bestand "L1".."L8" in d_tabel
-d_zoek: ldx #15
+// de hele directory doorlopen: spoor/sector van elk bestand "L1".."L8" in d_tabel, en van "LUMEN HI"
+// (de topscore) erachter, als negende
+d_zoek: ldx #D_TABLEN - 1
         lda #0
 d_wis:  sta d_tabel, x
         dex
@@ -795,7 +798,7 @@ d_item: lda $0302, x                       // bestandstype 0 = leeg
         bne d_verder
         lda $0307, x                       // de naam is twee tekens lang
         cmp #$a0
-        bne d_verder
+        bne d_hi
         lda $0306, x                       // "1".."8" -> 0..7
         sec
         sbc #$31
@@ -807,6 +810,23 @@ d_item: lda $0302, x                       // bestandstype 0 = leeg
         sta d_tabel, y
         lda $0304, x
         sta d_tabel + 1, y
+        bcc d_verder                       // (C = 0 sinds de asl)
+d_hi:   txa                                // "L" + "UMEN HI"?
+        pha
+        ldy #0
+d_hn:   lda $0306, x
+        cmp d_hinaam, y
+        bne d_hnee
+        inx
+        iny
+        cpy #8
+        bne d_hn
+        lda $0303 - 8, x
+        sta d_tabel + 16
+        lda $0304 - 8, x
+        sta d_tabel + 17
+d_hnee: pla
+        tax
 d_verder:
         txa
         clc
@@ -820,7 +840,7 @@ d_verder:
         sta $07
         jmp d_dir
 d_gezocht:
-        lda #D_KLAAR                       // de tabel naar de C64 (status 1 + 16 bytes)
+        lda #D_KLAAR                       // de tabel naar de C64 (status 1 + D_TABLEN bytes)
         sta $1800
         lda #1
         jsr d_stuur
@@ -828,7 +848,7 @@ d_gezocht:
 d_tab:  lda d_tabel, x
         jsr d_stuur
         inx
-        cpx #16
+        cpx #D_TABLEN
         bne d_tab
         jsr d_pauze
         lda #D_BEZIG
@@ -970,8 +990,9 @@ d_cijfer: .byte $31                        // parameters van de C64 (M-W, drie b
 d_spoor:  .byte 0                          //   het levelcijfer en spoor/sector van het bestand
 d_sec:    .byte 0                          //   (spoor 0 = onbekend: zoek in de directory)
 d_merk:   .byte MERK1, MERK2               // M-R kijkt hiernaar: staat de code er nog?
+d_hinaam: .byte $55, $4d, $45, $4e, $20, $48, $49, $a0   // "UMEN HI" en het eind van de naam
 d_upload:                                  // tot hier gaat het naar de 1541; de rest zijn variabelen
-d_tabel:  .fill 16, 0
+d_tabel:  .fill D_TABLEN, 0
 d_ier:    .byte 0
 d_poging: .byte 0
 d_eindcode:
@@ -1143,21 +1164,58 @@ hitekst:   .text "SAVING HI-SCORE"
 hudbewaar: .fill 80, 0
 
 // ---- de topscore op de schijf ------------------------------------------------------------------
-// Het bestand "LUMEN HI" (PRG) is 6 bytes: "LH", de topscore (3 bytes BCD, laag eerst) en een controle-
-// byte. Op een nieuwe schijf staat het er niet: dan is de topscore 0. Lezen en schrijven gaan met de
-// KERNAL (het zijn maar een paar bytes); daarna staat de snellader niet meer in de 1541 (de DOS gebruikt
-// zijn buffers), dus laadt laad_schijf hem de volgende keer opnieuw.
+// Het bestand "LUMEN HI" (PRG, laadadres $5000) is 6 bytes: "LH", de topscore (3 bytes BCD, laag eerst)
+// en een controlebyte. Op een nieuwe schijf staat het er niet: dan is de topscore 0.
+// Met de snellader: de drivecode vindt het bij het opstarten in de directory (plek 9 van ts_tabel), het
+// spel leest het als "bestand 9" en bewaart door die ene sector ter plekke te overschrijven. Zonder
+// snellader (geen 1541, virtuele drive): lezen en bewaren met de KERNAL.
 .const HIMERK1 = $4c                       // "LH" in PETSCII
 .const HIMERK2 = $48
 .const HILEN   = 6                         // zonder het laadadres
+.const HIPLEK  = 2 * 8                     // LUMEN HI in ts_tabel
 
-// Bij het opstarten (interrupts uit, $01 = $35): "LUMEN HI" lezen. Klopt het, dan is dat de topscore.
-// Net als LOAD: kanaal 0 openen (de 1541 zoekt dan een PRG), lezen, sluiten. Hooguit 2 + HILEN bytes, dus
-// een vreemd bestand met die naam kan niets overschrijven.
+// Bij het opstarten, na schijf_voorbereiden (interrupts uit, $01 = $35): de topscore van de schijf.
 hi_laden: {
         lda #$36
         sta $01
         jsr kies_drive
+        lda #0
+        sta hi_hoe
+        lda drive_bekend                   // de snellader draait en de tabel is er
+        beq kernal
+        lda ts_tabel + HIPLEK
+        beq klaar                          // geen LUMEN HI in de directory: topscore 0
+        lda #$39                           // "9": plek 9 van de tabel
+        sta naam + 1
+        jsr snel_laden
+        cmp #0
+        bne kernal
+        lda zp_dst                         // precies HILEN bytes?
+        cmp #<[LAADBUF + HILEN]
+        bne klaar
+        lda zp_dst + 1
+        cmp #>[LAADBUF + HILEN]
+        bne klaar
+        ldx #HILEN - 1
+kopie:  lda LAADBUF, x
+        sta hibuf + 2, x
+        dex
+        bpl kopie
+        inc hi_hoe                         // 1 = met de snellader
+        jsr hi_neem
+        jmp klaar
+kernal: lda #2
+        sta hi_hoe                         // 2 = met de KERNAL
+        jsr hi_kernal
+klaar:  lda #$35
+        sta $01
+        rts
+}
+
+// Net als LOAD: kanaal 0 openen (de 1541 zoekt dan een PRG), lezen, sluiten. Hooguit 2 + HILEN bytes,
+// dus een vreemd bestand met die naam kan niets overschrijven. Daarna het foutkanaal lezen: ook na
+// "62, FILE NOT FOUND" stopt het lampje dan met knipperen.
+hi_kernal: {
         lda #0
         sta ST
         lda drive
@@ -1185,32 +1243,34 @@ lees:   jsr ACPTR
         cmp #2 + HILEN
         bne lees
 op:     jsr UNTLK
-        lda drive                          // CLOSE kanaal 0
-        jsr LISTEN
-        lda #$e0
-        jsr SECOND
-        jsr UNLSN
+        lda #$e0                           // CLOSE kanaal 0
+        jsr hi_kanaal
         lda hi_i
         cmp #2 + HILEN
         bne status
+        jsr hi_neem
+status: jmp lees_status
+weg:    jmp UNLSN
+}
+
+// hibuf + 2.. is een goed record: dan is dat de topscore
+hi_neem: {
         jsr hi_controle
-        bcs status
+        bcs uit
         ldx #2
 over:   lda hibuf + 4, x
         sta hi, x
         dex
         bpl over
-status: jsr lees_status                    // ook bij "62, FILE NOT FOUND": dan stopt het lampje met knipperen
-klaar:  lda #$35
-        sta $01
-        rts
-weg:    jsr UNLSN
-        jmp klaar
+uit:    rts
 }
 
-// Na game over met een nieuwe topscore: "LUMEN HI" weggooien (S0:) en opnieuw bewaren. Mislukt het
+// Na game over met een nieuwe topscore. Weet het spel waar LUMEN HI staat, dan alleen die sector
+// overschrijven (hi_ter_plekke). Anders, of als daar iets anders staat: weggooien (S0:) en opnieuw
+// bewaren, en daarna de tabel opnieuw ophalen, zodat het de volgende keer ter plekke kan. Mislukt het
 // (schijf beveiligd, geen apparaat), dan gaat het spel gewoon door; hifout zegt wat de 1541 meldde
-// ("??" = geen apparaat). Het bestand vervangen met "@0:" kan ook, maar daar zit in de 1541 een fout in.
+// ("??" = geen apparaat), hi_weg welke weg het nam. Vervangen met "@0:" doet het spel niet: daar zit in
+// de 1541-DOS een bekende fout in.
 hi_bewaren: {
         ldx #<hitekst
         ldy #>hitekst
@@ -1226,14 +1286,29 @@ rec:    lda hi, x
         bpl rec
         jsr hi_som
         sta hibuf + 7
+        ldx #HILEN - 1                     // en in LAADBUF: SAVE schrijft dat adres als laadadres, en
+kopie:  lda hibuf + 2, x                   // de drivecode leest alleen bestanden die daar horen
+        sta LAADBUF, x
+        dex
+        bpl kopie
         lda #$3f                           // "??": nog geen antwoord van de 1541
         sta hifout
         sta hifout + 1
+        lda #0
+        sta drive_bekend                   // de DOS gaat zijn buffers gebruiken, ook die van de snellader
+        lda ts_tabel + HIPLEK
+        beq weggooien
+        jsr hi_ter_plekke
+        bcc klaar
+weggooien:
+        lda #0
+        sta hi_weg
         jsr kanaal15
         bcs klaar                          // geen apparaat
-        lda #0
-        sta drive_bekend                   // de DOS gaat de buffers van de snellader gebruiken
-        jsr hi_naam_vanaf                  // A = 0: "S0:LUMEN HI"
+        lda #2
+        sta hi_weg                         // 2 = weggooien en opnieuw bewaren
+        lda #0                             // "S0:LUMEN HI"
+        jsr hi_naam_vanaf
         jsr UNLSN
         jsr lees_status                    // "01, FILES SCRATCHED" (ook als het er niet was); 26 = beveiligd
         lda hifout
@@ -1249,16 +1324,171 @@ rec:    lda hi, x
         ldx #<hinaam
         ldy #>hinaam
         jsr SETNAM
-        lda #<[hibuf + 2]                  // SAVE van (zp_src) tot X/Y
+        lda #<LAADBUF                      // SAVE van (zp_src) tot X/Y
         sta zp_src
-        lda #>[hibuf + 2]
+        lda #>LAADBUF
         sta zp_src + 1
         lda #zp_src
-        ldx #<[hibuf + 2 + HILEN]
-        ldy #>[hibuf + 2 + HILEN]
+        ldx #<[LAADBUF + HILEN]
+        ldy #>[LAADBUF + HILEN]
         jsr SAVE
         jsr lees_status                    // "00, OK" als het gelukt is
+        jsr hi_goed
+        bne klaar
+        lda #0                             // de snellader weer in de 1541 en de tabel opnieuw: nu met
+        sta naam + 1                       // de plek van LUMEN HI (zonder snellader gebeurt er niets)
+        jsr snel_laden
 klaar:  jmp schijf_eind
+}
+
+// Z = 1: hifout is "00"
+hi_goed: {
+        lda hifout
+        cmp #$30
+        bne uit
+        lda hifout + 1
+        cmp #$30
+uit:    rts
+}
+
+// LUMEN HI ter plekke overschrijven: de sector (spoor/sector uit ts_tabel) in een buffer van de 1541
+// lezen (U1), nakijken of het echt ons bestand is (één sector: 00 09, laadadres $5000, "LH"), het record
+// erin (B-P naar byte 4) en de sector terugschrijven (U2). Geen BAM of directory, dus snel; en wie intussen
+// een andere diskette in de drive deed, krijgt daar niets op overschreven.
+// C = 1: niet ons bestand (dan de gewone weg); C = 0: geschreven, het antwoord van de 1541 in hifout.
+hi_ter_plekke: {
+        lda #1
+        sta hi_weg                         // 1 = ter plekke
+        lda drive                          // OPEN kanaal 2: "#", een buffer in de 1541
+        jsr LISTEN
+        lda #$f2
+        jsr SECOND
+        lda #$23
+        jsr CIOUT
+        jsr UNLSN
+        lda #$31                           // "U1 2 0 spoor sector"
+        jsr hi_u
+        jsr lees_status
+        jsr hi_goed
+        bne niet
+        ldx #<[hibp0 - hicmd]              // "B-P 2 0" en de eerste 6 bytes lezen
+        jsr hi_cmd
+        lda #0
+        sta ST
+        lda drive
+        jsr TALK
+        lda #$62
+        jsr TKSA
+        lda #0
+        sta hi_i
+lees:   jsr ACPTR
+        ldx hi_i
+        cmp hikop, x
+        bne anders
+        inx
+        stx hi_i
+        cpx #6
+        bne lees
+        jsr UNTLK
+        ldx #<[hibp4 - hicmd]              // "B-P 2 4" en het record erin
+        jsr hi_cmd
+        lda drive
+        jsr LISTEN
+        lda #$62
+        jsr SECOND
+        ldx #0
+        stx hi_i
+schrijf:
+        lda hibuf + 2, x
+        jsr CIOUT
+        inc hi_i
+        ldx hi_i
+        cpx #HILEN
+        bne schrijf
+        jsr UNLSN
+        lda #$32                           // "U2 2 0 spoor sector"
+        jsr hi_u
+        jsr lees_status                    // "00, OK", of bijvoorbeeld 26 (beveiligd)
+        jsr dicht
+        clc
+        rts
+anders: jsr UNTLK
+niet:   jsr dicht
+        sec
+        rts
+dicht:  lda #$e2                           // CLOSE kanaal 2
+        jmp hi_kanaal
+}
+// zo begint de sector van LUMEN HI: geen volgende sector, laatste byte 9, laadadres $5000, "LH"
+hikop:  .byte $00, $09, <LAADBUF, >LAADBUF, HIMERK1, HIMERK2
+
+// LISTEN, SECOND A, UNLSN (bijvoorbeeld een kanaal sluiten)
+hi_kanaal: {
+        pha
+        lda drive
+        jsr LISTEN
+        pla
+        jsr SECOND
+        jmp UNLSN
+}
+
+// "U1 2 0 t s" of "U2 2 0 t s" (A = "1" of "2") naar het commandokanaal; t/s van LUMEN HI
+hi_u: {
+        pha
+        jsr kanaal15
+        lda #$55                           // "U"
+        jsr CIOUT
+        pla
+        jsr CIOUT
+        ldx #<[hiu - hicmd]                // " 2 0 "
+        jsr hi_tekst
+        lda ts_tabel + HIPLEK
+        jsr hi_getal
+        lda #$20
+        jsr CIOUT
+        lda ts_tabel + HIPLEK + 1
+        jsr hi_getal
+        jmp UNLSN
+}
+
+// een commando uit hicmd (X = begin, $00 = eind) naar het commandokanaal
+hi_cmd: {
+        txa
+        pha
+        jsr kanaal15
+        pla
+        tax
+        jsr hi_tekst
+        jmp UNLSN
+}
+
+// tekst uit hicmd vanaf X tot de $00 met CIOUT (X wordt bewaard in hi_i: de KERNAL mag X gebruiken)
+hi_tekst: {
+        stx hi_i
+lus:    ldx hi_i
+        lda hicmd, x
+        beq uit
+        jsr CIOUT
+        inc hi_i
+        bne lus
+uit:    rts
+}
+
+// A (0-99) als getal zonder voorloopnul met CIOUT
+hi_getal: {
+        ldx #$2f
+tien:   inx
+        sec
+        sbc #10
+        bcs tien
+        adc #$3a                           // de rest + "0"
+        pha
+        cpx #$30
+        beq een
+        txa
+        jsr CIOUT
+een:    pla
+        jmp CIOUT
 }
 
 // C = 0: hibuf (na het laadadres) is een goed record
@@ -1339,7 +1569,17 @@ klaar:  jmp UNTLK
 hiwis:  .text "S0:"
 hinaam: .text "LUMEN HI"
 hinaam_eind:
+hicmd:
+hiu:    .text " 2 0 "
+        .byte 0
+hibp0:  .text "B-P 2 0"
+        .byte 0
+hibp4:  .text "B-P 2 4"
+        .byte 0
 .encoding "screencode_upper"
+.errorif * - hicmd > 255, "hicmd past niet in X"
 hibuf:  .fill 2 + HILEN, 0                 // laadadres + record
 hi_i:   .byte 0
 hifout: .byte 0, 0                         // de eerste twee tekens van het foutkanaal (PETSCII)
+hi_hoe: .byte 0                            // opstarten: 0 = niets te lezen, 1 = met de snellader, 2 = de KERNAL
+hi_weg: .byte 0                            // bewaren: 1 = ter plekke, 2 = weggooien + SAVE

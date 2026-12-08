@@ -149,7 +149,7 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$4a7b` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$4c4e` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
@@ -187,8 +187,9 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
 ### De snellader
 
 1. **Bij het opstarten** (`schijf_voorbereiden`, beeld en interrupts nog uit) stuurt de C64 de drivecode
-   (400 bytes, `M-W` in blokken van 32) naar `$0500` in de 1541 en start die met `M-E`, nog via de
-   KERNAL. Die code leest de hele directory en stuurt spoor en sector van `L1`..`L8` terug (`ts_tabel`).
+   (489 bytes, `M-W` in blokken van 32) naar `$0500` in de 1541 en start die met `M-E`, nog via de
+   KERNAL. Die code leest de hele directory en stuurt spoor en sector van `L1`..`L8` terug (`ts_tabel`),
+   en van `LUMEN HI` (zie "De topscore op de schijf").
    De motor draait dan nog van het laden van LUMEN; het scherm blijft ~1,5 s langer zwart.
 2. **Bij elk level** kijkt de C64 met `M-R` of het merkteken aan het eind van de drivecode er nog staat
    (`drive_merk`) en stuurt dan alleen het levelcijfer, spoor en sector (3 bytes, `drive_param`) en `M-E`:
@@ -202,7 +203,7 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
    leest eerst een zoekjob (`$B0`) de ID van de schijf uit een sectorkop en neemt de 1541 die over
    (`$16/$17` → `$12/$13`): na een reset van de 1541 staat daar 0 en weigert hij elke sector.
 4. Per blok: *klaar* (DATA laag) en een statusbyte: 0 = er volgt een sector (256 bytes), 1 = de tabel
-   (16 bytes), `$ff` = niet gevonden of leesfout. Elke byte gaat in vier keer twee bits over DATA en CLK;
+   (18 bytes), `$ff` = niet gevonden of leesfout. Elke byte gaat in vier keer twee bits over DATA en CLK;
    de C64 geeft de maat met ATN. De 1541 zet ATNA bij elke schrijfactie gelijk aan de ATN-stand (anders
    trekt hij DATA zelf laag) en antwoordt uiterlijk 13 cycli na een wissel; de C64 leest pas na 20 cycli.
    Badlines maken de C64 alleen trager, dus het scherm mag aan blijven. Na de laatste byte wacht de 1541
@@ -244,26 +245,46 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
 
 ### De topscore op de schijf
 
-- Het bestand `LUMEN HI` (PRG) bevat 6 bytes: `LH`, de topscore (3 bytes BCD, laag eerst) en een
-  controlebyte (`$5a` EOR de drie scorebytes). Op een nieuwe diskette staat het er niet; dan is de topscore 0.
-- **Lezen** (`hi_laden`, bij het opstarten, vóór `schijf_voorbereiden`): net als `LOAD` kanaal 0 openen
-  (de 1541 zoekt dan een PRG), maar met `TALK`/`ACPTR` hooguit 8 bytes lezen (laadadres + record). Een
-  vreemd bestand met die naam kan dus niets overschrijven. Alleen als het precies 8 bytes zijn, `LH` en de
-  controlebyte kloppen en elke nibble 0–9 is, wordt het de topscore. Daarna leest het spel het
-  foutkanaal (`lees_status`, de eerste twee tekens in `hifout`): ook na `62, FILE NOT FOUND` stopt het
-  lampje van de 1541 dan met knipperen.
+- Het bestand `LUMEN HI` (PRG, laadadres `$5000`, één sector) bevat 6 bytes: `LH`, de topscore (3 bytes
+  BCD, laag eerst) en een controlebyte (`$5a` EOR de drie scorebytes). Op een nieuwe diskette staat het
+  er niet; dan is de topscore 0. Een record telt alleen als het precies 6 bytes zijn, `LH` en de
+  controlebyte kloppen en elke nibble 0–9 is.
+- **Met de snellader** (een 1541): de drivecode leest bij het opstarten toch al de hele directory; hij
+  onthoudt ook spoor en sector van `LUMEN HI`, als negende plek in de tabel (`d_tabel`/`ts_tabel`, nu
+  18 bytes; de drivecode eindigt op `$06fd`, de grens is `$0700`). `hi_laden` (na `schijf_voorbereiden`)
+  leest het dan als "bestand 9" met de snellader naar `LAADBUF`. Staat het er niet, dan valt er niets te
+  lezen.
 - **Bewaren** (`hi_bewaren`, na game over, alleen bij een echt hogere score; RUN/STOP telt niet als game
   over): `SAVING HI-SCORE` in beeld, op dezelfde manier als `LOADING LEVEL n` (`schijf_begin` en
-  `schijf_eind`, die `laad_schijf` nu ook gebruikt). Dan `S0:LUMEN HI` op het commandokanaal en het
-  foutkanaal lezen: begint dat niet met `0` (bijvoorbeeld `26, WRITE PROTECT ON`), dan bewaart het spel
-  niets en gaat het gewoon door naar de titel. Anders `SAVE` van het record en nog eens het foutkanaal
-  (`00, OK`). Vervangen met `@0:` doet het spel niet: daar zit in de 1541-DOS een bekende fout in.
-- Na het weggooien en bewaren staat de snellader niet meer in de 1541 (de DOS gebruikt zijn buffers):
-  `drive_bekend` wordt 0 en `laad_schijf` stuurt de drivecode bij het volgende level opnieuw. De tabel
-  met spoor en sector van L1..L8 blijft goed: die bestanden veranderen niet.
-- **Meting (VICE 3.10, echte 1541-emulatie, monitor-stopwatch):** `hi_laden` kost bij het opstarten
-  1,1 s zonder het bestand en 1,4 s met; de 1541 zoekt dan zelf in de directory. Bewaren duurt 4,4 s de
-  eerste keer en 6,4 s als er al een bestand was (weggooien en bewaren schrijven allebei directory en BAM).
+  `schijf_eind`, die `laad_schijf` ook gebruikt). Weet het spel waar `LUMEN HI` staat, dan overschrijft
+  het alleen die sector (`hi_ter_plekke`): kanaal 2 openen als buffer (`#`), de sector lezen (`U1`),
+  nakijken of het echt ons bestand is (`00 09`: geen volgende sector, laatste byte 9; laadadres `$5000`;
+  `LH`), met `B-P 2 4` het record erin en de sector terugschrijven (`U2`). Geen BAM of directory. Staat
+  daar iets anders (bijvoorbeeld een andere diskette in de drive), dan schrijft het spel daar niets.
+- Anders (nog geen bestand, geen snellader, of de sector was niet van ons): `S0:LUMEN HI` op het
+  commandokanaal en het foutkanaal lezen. Begint dat niet met `0` (bijvoorbeeld `26, WRITE PROTECT ON`),
+  dan bewaart het spel niets en gaat het gewoon door naar de titel. Anders `SAVE` van `$5000` (het
+  laadadres dat de drivecode verwacht) en nog eens het foutkanaal (`00, OK`). Daarna haalt het meteen de
+  tabel opnieuw op (de drivecode opnieuw naar de 1541 en de directory door): dan staat de plek van het
+  nieuwe bestand erin en gaat de volgende keer ter plekke. Vervangen met `@0:` doet het spel niet: daar
+  zit in de 1541-DOS een bekende fout in.
+- **Zonder snellader** (geen 1541, of VICE zonder echte drive-emulatie): lezen met de KERNAL (`hi_kernal`):
+  net als `LOAD` kanaal 0 openen (de 1541 zoekt dan een PRG), maar met `TALK`/`ACPTR` hooguit 8 bytes
+  (laadadres + record), zodat een vreemd bestand met die naam niets kan overschrijven. Bewaren altijd
+  met weggooien + `SAVE`.
+- Na elk antwoord van de 1541 leest het spel het foutkanaal (`lees_status`, de eerste twee tekens in
+  `hifout`), zodat het lampje niet blijft knipperen. Na bewaren staat de snellader niet meer zeker in de
+  1541 (de DOS gebruikt zijn buffers): `drive_bekend` is dan 0 en `laad_schijf` stuurt de drivecode
+  opnieuw. De plekken van L1..L8 blijven goed: die bestanden veranderen niet. Voor de testdriver:
+  `hi_hoe` (0 = niets gelezen, 1 = snellader, 2 = KERNAL), `hi_weg` (1 = ter plekke, 2 = weggooien +
+  `SAVE`) en `hinieuw` (2 = bewaren gedaan).
+- **Motor alvast aan:** bij een nieuwe topscore roept `game_over` `VOORUIT` beelden voor het einde van
+  `GAME OVER` `schijf_vooruit` aan met plek 9: de motor loopt al en de kop staat op het spoor van
+  `LUMEN HI` (nog onbekend: spoor 18, de directory, waar weggooien en `SAVE` toch heen moeten).
+- **Meting (VICE 3.10, echte 1541-emulatie, monitor-stopwatch):** bewaren ter plekke 0,92 s (eerst, met
+  de KERNAL: 6,4 s; zonder de motor vooraf: 2,2 s). De eerste keer op een nieuwe diskette (weggooien +
+  `SAVE` + de tabel opnieuw) 4,4 s. Bij het opstarten kost de topscore 0,35 s (geen bestand: niets);
+  `schijf_voorbereiden` duurt 1,76 s. Samen 1,76–2,09 s, was 2,2–2,6 s met de KERNAL.
 
 ## De beelden
 
@@ -333,7 +354,7 @@ python3 tools/speeltest.py --scenario spoor --level 3         # de lijn naast li
 python3 tools/speeltest.py --scenario jager       # de jager: elke stap nagelopen, raken, springen
 python3 tools/speeltest.py --scenario prisma      # het prisma: verschijnen, weg, lont, bevriezen, leven, punten
 python3 tools/speeltest.py --scenario topscore    # topscore bewaren en teruglezen, kapot bestand, beveiligde schijf
-ECHTEDRIVE=1 python3 tools/speeltest.py --scenario topscore   # hetzelfde met de echte 1541 (en de snellader erna)
+ECHTEDRIVE=1 python3 tools/speeltest.py --scenario topscore   # met de snellader: lezen als bestand 9, ter plekke bewaren
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ./build.sh lumen.asm -define KLEINESTAPEL         # stapel van de vulling 4 groot: test vl_herstel
 ```
@@ -344,6 +365,25 @@ De testdriver werkt steeds op een kopie van de diskette (het spel schrijft er de
 `build/lumen/overzicht.png` toont alle beelden zoals de C64 ze laat zien.
 
 ## Getest (VICE 3.10)
+
+Topscore via de snellader (8 dec 2026):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten; het programma loopt tot `$4c4e`, de
+  drivecode tot `$06fd` (grens `$0700`).
+- Scenario `topscore` met de echte 1541-emulatie 13 van 13: nieuwe diskette → plek 9 leeg, niets te lezen,
+  topscore 0. Eerste game over (12340) → weggooien + `SAVE`, daarna de tabel opnieuw (plek 9 = spoor 17,
+  sector 0). Tweede (23450) → ter plekke, `00`. Plek 9 met opzet naar de eerste sector van L1 gezet →
+  `U1` leest die, de kop klopt niet, dus weggooien + `SAVE` (34560) en plek 9 weer goed; L1 laadt daarna
+  nog byte voor byte goed. Het bestand op de diskette (`c1541`) klopt. Opnieuw opgestart → 34560 met de
+  snellader gelezen. Kapot bestand → 0. Beveiligde diskette → ter plekke geprobeerd, `26`, het spel gaat
+  door, het bestand blijft hetzelfde.
+- Met de virtuele drive (geen snellader) 11 van 11, dezelfde stappen langs de KERNAL-weg.
+- Gemeten (monitor-stopwatch): bewaren ter plekke 0,92 s (2,2 s zonder de motor vooraf aan te zetten;
+  was 6,4 s), de eerste keer 4,4 s; opstarten met topscore 2,09 s schijfwerk, zonder 1,76 s (was 2,6 en
+  2,2 s).
+- Alle andere scenario's goed: `standaard` 5/5, `spoor` 8/8, `jager` 5/5, `prisma` 8/8, `groot`
+  (`vultijd` 19), `laden`, `overgang`, en met de echte 1541 `alle` 8/8 (de tabel is nu 18 bytes) en
+  `terugval` 5/5. `build/lumen.d64` bleef onveranderd.
 
 Topscore op de schijf (7 dec 2026):
 
@@ -545,8 +585,8 @@ Eerder:
 - Claimen kan nog sneller: `vloed` zonder de vlaggen in het geheugen (vier versies van de lus), en in
   `claim_scan` bij een hele strook nieuwe cellen de bitmapwijzer doorschuiven in plaats van per paar
   opnieuw uitrekenen. Samen naar schatting 3–5 beelden minder.
-- De topscore kost bij het opstarten 1,1–1,4 s en bewaren 4,4–6,4 s. Sneller kan met de drivecode:
-  die leest de directory toch al bij het opstarten, dus hij kan ook spoor en sector van `LUMEN HI`
-  onthouden en die sector met de snellader sturen. Bewaren kan dan met één sector in place schrijven
-  (`U2`) in plaats van weggooien en opnieuw bewaren.
+- De drivecode heeft nog 3 bytes over (tot `$0700`). Wie er iets bij wil, moet eerst ergens anders
+  ruimte maken, of de variabelen naar een andere buffer verhuizen.
+- Na bewaren ter plekke stuurt `laad_schijf` bij het volgende level de hele drivecode opnieuw (de DOS
+  gebruikte zijn buffers): level 1 duurt dan iets langer (489 bytes met `M-W`; niet apart gemeten).
 - Er is één topscore, zonder naam; geen lijst met de beste vijf.

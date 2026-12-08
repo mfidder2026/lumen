@@ -110,8 +110,8 @@ spr:    lda sprdata, x
         sta rnd
         lda #$5a
         sta rnd + 1
-        jsr hi_laden                       // de topscore van de schijf ("LUMEN HI"), als die er is
         jsr schijf_voorbereiden            // drivecode en spoor/sector van de levels, nu de motor nog draait
+        jsr hi_laden                       // de topscore van de schijf ("LUMEN HI"), als die er is
         jsr geluid_init
         jsr beeld_uit
         lda #D018_BITMAP
@@ -501,7 +501,13 @@ geenhi: jsr hud_getallen
         jsr hud_bericht
         ldx #MZ_GAMEOVER
         jsr muziek_start
-        lda #250
+        lda #250 - VOORUIT
+        jsr wacht_n
+        lda hinieuw                        // straks bewaren: de motor alvast aan en de kop op het spoor
+        beq wacht                          // van LUMEN HI (plek 9; nog onbekend: de directory, ook goed)
+        ldx #8
+        jsr schijf_vooruit
+wacht:  lda #VOORUIT
         jsr wacht_n
         jsr muziek_stop
         lda hinieuw

@@ -318,9 +318,10 @@ def irq_aan(spel):
 
 
 def ts_tabel(spel):
+    """spoor/sector van L1..L8 en (plek 9) LUMEN HI"""
     a = spel.sym["ts_tabel"]
-    d = c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a + 15:04x}"]))
-    return [d.get(a + i, 0) for i in range(16)]
+    d = c64run.dump_bytes(spel.mon.run([f"m {a:04x} {a + 17:04x}"]))
+    return [d.get(a + i, 0) for i in range(18)]
 
 
 def start_level(spel):
@@ -994,10 +995,14 @@ def game_over_met(spel, score):
 
 
 def topscore(uit):
-    """de topscore op de schijf ("LUMEN HI"), met een eigen diskette en vier keer VICE starten:
-    1. nieuwe schijf: topscore 0 (de 1541 meldt 62, niet gevonden); game over met 12340 -> bewaren ("00"),
-       daarna laadt level 1 gewoon (met ECHTEDRIVE=1: de snellader komt terug in de 1541); het bestand klopt
-    2. opnieuw opstarten: topscore 12340 van de schijf
+    """de topscore op de schijf ("LUMEN HI"), met een eigen diskette en vier keer VICE starten.
+    Met ECHTEDRIVE=1 (snellader): lezen als bestand 9 van de tabel, bewaren ter plekke (U1/U2).
+    1. nieuwe schijf: topscore 0 (echte 1541: plek 9 leeg, er valt niets te lezen; virtueel: de KERNAL, 62)
+       - game over met 12340: weggooien + SAVE, "00"; echte 1541: daarna de tabel opnieuw, plek 9 gevuld
+       - game over met 23450: echte 1541 ter plekke; virtueel weer weggooien + SAVE
+       - echte 1541: plek 9 wijst naar de eerste sector van L1: niet van ons, dus weggooien + SAVE (34560);
+         L1 laadt daarna nog byte voor byte goed
+    2. opnieuw opstarten: topscore 34560 van de schijf (echte 1541: met de snellader)
     3. een kapot bestand (controlebyte fout): topscore 0
     4. beveiligde schijf (alleen lezen): game over met een hogere score -> "26", het spel gaat gewoon door
        en het bestand blijft zoals het was"""
@@ -1005,6 +1010,8 @@ def topscore(uit):
     uit.mkdir(parents=True, exist_ok=True)
     d64 = uit / f"topscore-{os.getpid()}.d64"
     shutil.copyfile(ROOT / "build" / "lumen.d64", d64)
+    echt = bool(os.environ.get("ECHTEDRIVE"))
+    hoe_lezen = 1 if echt else 2                        # 1 = snellader, 2 = KERNAL
     controles = []
 
     def check(wat, ok, info=""):
@@ -1016,22 +1023,44 @@ def topscore(uit):
             spel = Spel(uit, d64=d64)
             try:
                 spel.beelden(60)
-                return spel, spel.lees("hi")["hi"], hifout(spel)
+                t = spel.lees("hi", "hi_hoe")
+                return spel, t["hi"], t["hi_hoe"], hifout(spel)
             except OSError as e:
                 print(f"   (VICE opnieuw starten: {e})")
                 spel.stop()
                 time.sleep(1)
         raise RuntimeError("VICE start niet")
 
+    def bewaard(wat, score, weg, st_verwacht="00"):
+        nieuw, gezien = game_over_met(spel, score)
+        t = spel.lees("hi", "hi_weg", "drive_bekend")
+        st = hifout(spel)
+        plek = ts_tabel(spel)[16:18]
+        ok = nieuw and (t["hi"], t["hi_weg"], st) == (f"{score:06d}", weg, st_verwacht)
+        check(wat, ok, f"{t}, 1541 '{st}', plek 9 {plek}, melding gezien {gezien}")
+        return t, plek
+
     try:
-        spel, hi, st = opstarten()
+        spel, hi, hoe, st = opstarten()
         try:
-            check("1. nieuwe schijf", (hi, st) == ("000000", "62"), f"hi {hi}, 1541 '{st}'")
-            nieuw, gezien = game_over_met(spel, 12340)
-            t = spel.lees("hi", "drive_bekend", "laadfout")
-            st = hifout(spel)
-            check("   bewaard", nieuw and (t["hi"], st, t["drive_bekend"]) == ("012340", "00", 0),
-                  f"hinieuw {nieuw}, melding gezien {gezien}, {t}, 1541 '{st}'")
+            plek = ts_tabel(spel)[16:18]
+            if echt:
+                check("1. nieuwe schijf", (hi, hoe, plek) == ("000000", 0, [0, 0]),   # 0: niets te lezen
+                      f"hi {hi}, gelezen {hoe}, plek 9 {plek}")
+            else:
+                check("1. nieuwe schijf", (hi, hoe, st) == ("000000", 2, "62"), f"hi {hi}, gelezen {hoe}, 1541 '{st}'")
+            t, plek = bewaard("   12340 bewaard (weggooien + SAVE)", 12340, 2)
+            if echt:
+                check("   daarna de tabel opnieuw", plek[0] != 0 and t["drive_bekend"] == 1, f"plek 9 {plek}")
+            t, plek = bewaard("   23450 bewaard" + (" (ter plekke)" if echt else ""), 23450, 1 if echt else 2)
+            data = None
+            if echt:
+                l1 = ts_tabel(spel)[0:2]
+                spel.zet("ts_tabel", *ts_tabel(spel)[:16], *l1)   # plek 9 -> de eerste sector van L1
+                t, plek = bewaard("   34560: plek 9 wijst naar L1, dus weggooien + SAVE", 34560, 2)
+                check("   en plek 9 weer goed", plek[0] != 0 and plek != l1, f"L1 {l1}, plek 9 {plek}")
+            else:
+                t, plek = bewaard("   34560 bewaard", 34560, 2)
             start_level(spel)
             check("   level 1 daarna", geladen(spel, 1))
             spel.houd(NIETS, 100)
@@ -1039,34 +1068,30 @@ def topscore(uit):
         finally:
             spel.stop()
         data = hi_bestand(d64, uit)
-        check("   het bestand", data == hirecord(12340), f"{data.hex(' ') if data else data}")
+        check("   het bestand", data == hirecord(34560), f"{data.hex(' ') if data else data}")
 
-        spel, hi, st = opstarten()
+        spel, hi, hoe, st = opstarten()
         try:
             spel.foto("topscore-titel")
-            check("2. opnieuw opgestart", (hi, st) == ("012340", "00"), f"hi {hi}, 1541 '{st}'")
+            check("2. opnieuw opgestart", (hi, hoe) == ("034560", hoe_lezen), f"hi {hi}, gelezen {hoe}, 1541 '{st}'")
         finally:
             spel.stop()
 
         kapot = bytearray(hirecord(54321))
         kapot[-1] ^= 1
         hi_schrijf(d64, uit, bytes(kapot))
-        spel, hi, st = opstarten()
+        spel, hi, hoe, st = opstarten()
         try:
-            check("3. kapot bestand", (hi, st) == ("000000", "00"), f"hi {hi}, 1541 '{st}'")
+            check("3. kapot bestand", (hi, hoe) == ("000000", hoe_lezen), f"hi {hi}, gelezen {hoe}, 1541 '{st}'")
         finally:
             spel.stop()
 
         hi_schrijf(d64, uit, hirecord(500))
         d64.chmod(0o444)
-        spel, hi, st = opstarten()
+        spel, hi, hoe, st = opstarten()
         try:
-            nieuw, gezien = game_over_met(spel, 1000)
-            t = spel.lees("hi", "frame")
-            st = hifout(spel)
-            spel.beelden(10)
-            check("4. beveiligde schijf", hi == "000500" and nieuw and t["hi"] == "001000" and st == "26",
-                  f"bij het opstarten {hi}, daarna {t}, 1541 '{st}', melding gezien {gezien}")
+            t, plek = bewaard("4. beveiligde schijf", 1000, 1 if echt else 2, "26")
+            check("   bij het opstarten", hi == "000500", f"hi {hi}, gelezen {hoe}")
         finally:
             spel.stop()
         d64.chmod(0o644)
