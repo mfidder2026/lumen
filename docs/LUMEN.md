@@ -39,7 +39,7 @@ release (zie "Bouwen en testen").
 | Kleuren per vakje van 4×8 | `%00` = zwart (het donker), `%01`/`%10` = twee kleuren uit het scherm-RAM, `%11` = kleur-RAM (een derde eigen kleur per vakje) |
 | Snijlijn | code `%11`; zolang de lijn door een vakje loopt is het kleur-RAM daar wit, daarna komt de beeldkleur terug uit `KLEURKOPIE`. Lichte beeldpunten met `%11` in zo'n vakje krijgen zolang de naaste andere kleur van het vakje, tenzij wit er het dichtst bij ligt (zie hieronder) |
 | HUD | twee tekstregels (rij 23–24) in het eigen font (`$c800`), met een kleurverloop door de letters |
-| Split | raster-IRQ op lijn 234 → tekstmodus (`$d018 = $02`), dan per lijn `$d021`, op lijn 251 → bitmap (`$d018 = $08`) |
+| Split | raster-IRQ op lijn 234; in lijn 235 → tekstmodus (`$d011`, dan `$d018 = $02`, dan `$d021`), dan per lijn `$d021`, op lijn 251 → bitmap (`$d018 = $08`) |
 | Sprites | 0 = speler, 1 = de kern (multicolor, 2×2 vergroot), 2–5 = vonken, 6 = de jager, 7 = de lont als die brandt, anders het prisma |
 
 ### Het font
@@ -60,6 +60,17 @@ twee beeldpunten, afgeschuinde hoeken bij ronde letters, een doorgestreepte nul,
 
 De oude engine liet `$d018` in beide helften gelijk; met de bitmapbit aan las de tekstmodus de tekens
 dan uit `$e800` (midden in de bitmap) en werd de HUD rommel. Hier krijgt elke helft zijn eigen waarde.
+
+**De omschakeling** (sinds 9 dec 2026): de IRQ wacht tot lijn 234, de laatste van het veld, voorbij is en
+schakelt in lijn 235. Daar is alles zwart, in welke stand ook: bitmaprij 23 is leeg, en in tekst zijn het
+kleur-RAM van rij 23 en `$d021` allebei zwart, welke tekenset er ook staat. De volgorde is `$d011` (tekst;
+die schrijfactie valt altijd vóór de badline-pauze van lijn 235), `$d018` (het font), en dan pas `$d021`
+wit voor letterrij 1. Met het font is letterrij 0 helemaal voorgrond, dus `$d021` is dan nergens te zien.
+Na de pauze (tot cycle 55) blijft hooguit 10 cycli werk over voor lijn 236 begint. Eerst schreef de IRQ
+`$d018` vóór `$d011`; daartussen las de VIC de bitmap uit `$c000` (scherm-RAM). Dat gaf een streepje
+rommel boven de HUD, op een plek die met de IRQ-jitter verschoof: het knipperen dat op de C64 Ultimate
+opviel. In VICE nagemeten over 30 beelden: lijn 234 en 235 altijd schoon, letterrij 1 in 29 beelden
+helemaal; één keer, met veel sprites op lijn 236 (sprite-DMA), begon hij twee tekens later.
 
 ## Het veld als cellen
 
@@ -149,7 +160,7 @@ randcellen (`is_rand`); in het donker en op de snijlijn komt hij niet.
 
 | Adres | Inhoud |
 |---|---|
-| `$0801–$4c4e` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
+| `$0801–$4c89` | programma + drivecode + gecomprimeerd titelbeeld + sprites + font (grens: `$5000`) |
 | `$5000–$79ff` | laadbuffer: het levelbeeld zoals het van de schijf komt |
 | `$7a00–$7d97` | kleur-RAM van het beeld (`KLEURKOPIE`), om onder de snijlijn terug te zetten |
 | `$7e00–$7fff` | de lijn: kolommen en rijen (max. 250 cellen) |
@@ -202,14 +213,24 @@ van de diskette (`build/lumen.d64`, gemaakt door de `.disk`-regel in `lumen.asm`
    diskette), dan zoekt hij toch in de directory en stuurt een nieuwe tabel mee. Mislukt een sector, dan
    leest eerst een zoekjob (`$B0`) de ID van de schijf uit een sectorkop en neemt de 1541 die over
    (`$16/$17` → `$12/$13`): na een reset van de 1541 staat daar 0 en weigert hij elke sector.
-4. Per blok: *klaar* (DATA laag) en een statusbyte: 0 = er volgt een sector (256 bytes), 1 = de tabel
-   (18 bytes), `$ff` = niet gevonden of leesfout. Elke byte gaat in vier keer twee bits over DATA en CLK;
-   de C64 geeft de maat met ATN. De 1541 zet ATNA bij elke schrijfactie gelijk aan de ATN-stand (anders
-   trekt hij DATA zelf laag) en antwoordt uiterlijk 13 cycli na een wissel; de C64 leest pas na 20 cycli.
+4. Per blok: *klaar* (DATA laag) en een statusbyte: 0 = er volgt een sector (256 bytes en een
+   controlebyte, zie hieronder), 1 = de tabel (18 bytes), `$ff` = niet gevonden of leesfout. Elke byte
+   gaat in vier keer twee bits over DATA en CLK; de C64 geeft de maat met ATN. De 1541 zet ATNA bij elke
+   schrijfactie gelijk aan de ATN-stand (anders trekt hij DATA zelf laag) en antwoordt uiterlijk 13 cycli
+   na een wissel; de C64 leest pas na 28 cycli (tot 9 dec 2026: 20).
    Badlines maken de C64 alleen trager, dus het scherm mag aan blijven. Na de laatste byte wacht de 1541
    150 cycli voor hij weer *bezig* meldt: de C64 moet het laatste bitpaar nog kunnen lezen (een badline of
    NMI kan dat ~80 cycli uitstellen). Zonder die pauze ging 1 op de ~5000 bytes mis, telkens de laatste
    van een sector. Na de tabel wacht de C64 zelf 500 cycli: dat laatste bitpaar kan op *klaar* lijken.
+   **Controlebyte:** de drive rekent de EOR van de 256 bytes uit voor hij de sector stuurt en stuurt die
+   er direct achteraan. Klopt hij bij de C64 niet, dan telt `slecht` op; de C64 ontvangt de rest van het
+   bestand gewoon (anders blijft de 1541 op de bus wachten), geeft dan `geensnel = 1` en laat de KERNAL het
+   bestand opnieuw laden. Voortaan laadt het spel dan meteen met de KERNAL. Aanleiding: op een C64
+   Ultimate kwam level 1 met de snellader kapot binnen (testversie `-define DIAG`: `E0S0B1 T+L-K-`),
+   terwijl VICE (PAL en NTSC, echte 1541) foutloos laadt. Waarom precies is daar nog niet bekend.
+   De variabelen van de drivecode (`d_tabel`, `d_ier`, `d_poging`) staan nu in buffer 1 (`$0400`): de DOS
+   gebruikt die niet zolang onze code loopt, en ze hoeven niet tot de volgende keer te blijven. Zo was er
+   plek voor de controlebyte; de drivecode eindigt nu op `$06f7`.
 5. De C64 schrijft altijd naar `LAADBUF` en nooit voorbij `$79ff`; na de laatste sector geeft de
    drivecode de bus vrij en keert terug naar de DOS. De code blijft in buffer 2 en 3 staan voor het
    volgende level.
@@ -337,6 +358,8 @@ Alle beelden zijn eigen ontwerpen, gemaakt in drie stappen:
 | `tools/lettertype.py` | het eigen font (64 tekens) en een voorbeeldplaatje met de kleurverlopen |
 | `tools/speeltest.py` | start een kopie van de diskette in VICE, speelt via de testbyte `testinv` en maakt screenshots |
 | `tools/c64run.py` | VICE starten zonder venster, met de monitor op afstand; `speeltest.py` bouwt erop |
+| `tools/readmebeelden.py` | de titel en de acht levelbeelden voor de README (`docs/beelden/`), uit dezelfde bestanden als het spel |
+| `src/diag.asm` | alleen met `-define DIAG`: wat het laden van een level deed, in de HUD |
 | `c64beeld.py` | C64-palet en kleurafstanden (Lab) voor de beeldgereedschappen |
 | `build.sh` | syntax-check (als de checker er is) en Kick Assembler → `build/lumen.prg` + `build/lumen.d64` |
 | `.github/workflows/build.yml` | bouwt de diskette op GitHub; bij een tag `v*` ook de release |
@@ -362,7 +385,28 @@ python3 tools/speeltest.py --scenario topscore    # topscore bewaren en teruglez
 ECHTEDRIVE=1 python3 tools/speeltest.py --scenario topscore   # met de snellader: lezen als bestand 9, ter plekke bewaren
 ./build.sh lumen.asm -define METING               # met tijdstempels in de snellader (zie `alle`)
 ./build.sh lumen.asm -define KLEINESTAPEL         # stapel van de vulling 4 groot: test vl_herstel
+./build.sh lumen.asm -define DIAG                 # na het laden van een level in de HUD: wat het laden deed (src/diag.asm)
+./build.sh lumen.asm -define DIAG -define KAPOTTESOM   # de drive stuurt een foute controlebyte: test de terugval
+python3 tools/readmebeelden.py                    # docs/beelden/titel.png en levels.png voor de README
 ```
+
+**De testversie `DIAG`** zet na het laden van een level 14 tekens op de plek van `GOAL 75%`:
+`E<laadfout> S<geensnel> B<drive_bekend>`, dan `T`, `L` en `K` met `+` (klopt) of `-` (klopt niet) voor de
+titeldata in het geheugen, de laadbuffer tegen het bestand `L<n>`, en het uitgepakte beeld op `$a000`
+(bij een laadfout tegen het titelbeeld), en als laatste het aantal sectoren dat kapot overkwam. De
+verwachte sommen rekent de assembler uit de bestanden in `data/lumen/`. In VICE: `E0S1B0 T+L+K+0`
+(snelle drive), `E0S0B1 T+L+K+0` (echte 1541), `E1S1B0 T+L-K+0` (geen diskette), met `KAPOTTESOM`
+`E0S1B0 T+L+K+9`.
+
+**Op Windows** (zonder zsh): Kick Assembler direct, met dezelfde opties als `build.sh`:
+
+```bash
+java -jar KickAss.jar -vicesymbols -showmem -o build/lumen.prg lumen.asm
+```
+
+`tools/c64run.py` start en stopt VICE ook op Windows (`taskkill` in plaats van procesgroepen) en kiest zelf
+de optie voor de snelle drive: `-trapdevice8` in VICE 3.10, `-virtualdev8` in 3.9. Zet `VICE` op het pad
+van `x64sc.exe`; `c1541.exe` moet in dezelfde map staan.
 
 Spelen: start `build/lumen.d64` (niet de losse `.prg`: die vindt zijn levelbeelden niet).
 De testdriver werkt steeds op een kopie van de diskette (het spel schrijft er de topscore op), zodat
@@ -387,7 +431,25 @@ Dezelfde workflow maakt dan de release `LUMEN v0.2.0` met de diskette als `lumen
 tekstbestand schrijft GitHub zelf een lijstje van de commits. Kick Assembler 5.14 (de skill) en 5.25 maken
 byte voor byte dezelfde `lumen.prg` en `lumen.d64` (nagegaan op 8 dec 2026).
 
-## Getest (VICE 3.10)
+## Getest (VICE 3.10, en sinds 9 dec 2026 VICE 3.9 op Windows)
+
+De C64 Ultimate: snellader met controlebyte, en de split zonder knipperen (9 dec 2026, VICE 3.9):
+
+- Checker 0 fouten en 0 waarschuwingen, assembler 0 fouten; het programma loopt tot `$4c89`, de
+  drivecode tot `$06f7`.
+- Op een echte C64 Ultimate liet de testversie `DIAG` zien dat level 1 met de snellader kapot binnenkwam
+  (`E0S0B1 T+L-K-`). In VICE niet na te doen, ook niet in NTSC. Nu: de C64 leest 28 cycli na elke
+  ATN-wissel (was 20) en elke sector heeft een controlebyte. Met `-define KAPOTTESOM` (de drive stuurt
+  met opzet een foute) laadt de KERNAL het level opnieuw, met het goede beeld (`E0S1B0 T+L+K+9`).
+- Met de echte 1541-emulatie `alle` 8/8 (L1–L8 byte voor byte gelijk, 1,3–2,6 s per level), `terugval`
+  5/5, `laden` en `overgang`; `topscore` 13/13. Met de snelle drive `laden`, `overgang`, `topscore` 11/11.
+- Split: over 30 beelden lijn 234 en 235 altijd schoon, letterrij 1 van de HUD in 29 beelden helemaal (zie
+  "De omschakeling" bij Het font). De oude versie had in 2 van de 6 beelden rommel op lijn 235 en
+  letterrij 1 begon elke keer op een andere plek.
+- Daarna de hele ronde met de laatste build: `standaard` 5/5, `overgang` helemaal door, `groot`
+  (`vultijd` 19), `jager` 5/5, `prisma` 8/8, `spoor` (level 5) 8/8, `laden`; met de echte 1541 `alle`
+  8/8 en `terugval` 5/5; `topscore` 11/11 (snelle drive) en 13/13 (echte 1541).
+- Op Windows: `tools/c64run.py` en `speeltest.py` werken met VICE 3.9 (`-virtualdev8`, `taskkill`).
 
 Topscore via de snellader (8 dec 2026):
 
@@ -593,8 +655,13 @@ Eerder:
 - Het toetsenbord is in een nagebootste matrix getest, niet met echte toetsaanslagen in VICE (de
   testdriver stuurt alleen de testbyte). Pijltje omhoog + rechts tegelijk leest als omhoog + links: de
   C64 heeft maar één SHIFT voor beide cursortoetsen.
-- Niet op echte hardware of NTSC getest; de snellader niet op een echte 1541 of op een 1571/SD2IEC
-  (die laatste vallen terug op de KERNAL, mits ze zich niet als bezig melden).
+- Op een C64 Ultimate kwam level 1 met de snellader kapot binnen. Nu laadt de C64 later en is er een
+  controlebyte per sector met terugval op de KERNAL, maar of de snellader daar nu goed werkt, of het
+  spel daar terugvalt, is nog niet nagekeken (testversie: `-define DIAG`). Waarom het misging is niet
+  bekend. Niet op een echte C64 met 1541, op een 1571/SD2IEC (die vallen terug op de KERNAL, mits ze zich
+  niet als bezig melden) of op een echte NTSC-machine getest (VICE NTSC: goed).
+- Elke actieve sprite op lijn 236 kost de omschakeling naar de HUD een paar cycli; met veel sprites
+  tegelijk daar begint letterrij 1 van de bovenste HUD-regel soms een paar tekens later.
 - Level 1 vanaf de titel heeft nog de aanloop van de motor (~0,7 s): op het titelbeeld is niet te
   voorspellen wanneer je vuur drukt. De stappen van `schijf_vooruit` zijn in VICE ~3 ms voor de volgende
   raster-IRQ klaar; op een echte 1541 niet nagemeten.
@@ -608,8 +675,7 @@ Eerder:
 - Claimen kan nog sneller: `vloed` zonder de vlaggen in het geheugen (vier versies van de lus), en in
   `claim_scan` bij een hele strook nieuwe cellen de bitmapwijzer doorschuiven in plaats van per paar
   opnieuw uitrekenen. Samen naar schatting 3–5 beelden minder.
-- De drivecode heeft nog 3 bytes over (tot `$0700`). Wie er iets bij wil, moet eerst ergens anders
-  ruimte maken, of de variabelen naar een andere buffer verhuizen.
+- De drivecode heeft nog 9 bytes over (tot `$0700`); de variabelen staan al in buffer 1.
 - Na bewaren ter plekke stuurt `laad_schijf` bij het volgende level de hele drivecode opnieuw (de DOS
   gebruikte zijn buffers): level 1 duurt dan iets langer (489 bytes met `M-W`; niet apart gemeten).
 - Er is één topscore, zonder naam; geen lijst met de beste vijf.

@@ -149,18 +149,29 @@ irq: {
         asl $d019
         lda irqfase
         bne onder
+        // Omschakelen in lijn 235, onder het veld. Daar is alles zwart, in welke stand ook: bitmaprij 23 is
+        // leeg (dus $d021, zwart), en in tekst zijn het kleur-RAM van rij 23 en $d021 allebei zwart, wat er
+        // ook als tekenset staat. Volgorde: $d011 op tekst (die schrijfactie valt altijd vóór de badline-
+        // pauze van lijn 235), $d018 op het font, en dan pas $d021 wit voor letterrij 1 (lijn 236); met het
+        // font is letterrij 0 helemaal voorgrond, dus dan is $d021 nergens te zien. Na de pauze (tot cycle
+        // 55) blijft hooguit 10 cycli werk over voor het beeld van lijn 236 begint.
+        // Eerst schakelde de IRQ $d018 vóór $d011: daartussen las de VIC de bitmap uit $c000 (scherm-RAM),
+        // een streepje rommel boven de HUD op een plek die met de IRQ-jitter verschoof.
         ldx onder_d011
-        ldy onder_d016
-        lda onder_d018
-        nop
-        nop
-        sta $d018
-        sty $d016
-        stx $d011
+        ldy #D018_TEKST                    // = onder_d018 (vast, zie start)
+        lda #SPLITRIJ
+wacht0: cmp $d012                          // wacht tot lijn 234 (de laatste van het veld) voorbij is
+        beq wacht0
+        stx $d011                          // tekst
+        sty $d018                          // het font
+        lda #WIT                           // = hudkleur: de kleur van letterrij 1 (lijn 236)
+        sta $d021
+        lda #$08                           // = onder_d016 (vast): maakt in tekst met zwart kleur-RAM
+        sta $d016                          // niets uit, dus mag als laatste
         lda $d012                          // veel te laat (al in het volgende beeld)? geen verloop
         cmp #SPLITRIJ
         bcc onder
-        ldy #0
+        ldy #1                             // (hudkleur 0 staat er al)
 verloop:
         lda hudkleur, y
         ldx hudlijn, y
@@ -309,6 +320,9 @@ level_start: {
         lda #100
         jsr wacht_n
         jsr hud_teken
+#if DIAG
+        jsr diag_toon
+#endif
         jmp spel_lus
 }
 
@@ -524,6 +538,9 @@ laad_level: {
         clc
         adc #1
         jsr laad_beeld
+#if DIAG
+        jsr diag_meet
+#endif
         jsr bitmap_wis
         jsr kleur_init
         jsr veld_init
@@ -545,6 +562,9 @@ laad_level: {
 #import "src/geluid.asm"
 #import "src/data.asm"
 #import "src/schijf.asm"
+#if DIAG
+#import "src/diag.asm"
+#endif
 
 // ---------------------------------------------------------------- titelbeeld en sprites (levels: L1..L8 op de schijf)
 titeldata: .import binary "data/lumen/titel.lz"

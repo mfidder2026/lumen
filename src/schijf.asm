@@ -38,6 +38,11 @@
 .const D_KLAAR = %00000010                 // DATA laag
 .const MERK1 = $4c                         // merkteken aan het eind van de drivecode ("LU")
 .const D_TABLEN = 18                       // tabel: spoor/sector van L1..L8 en van LUMEN HI
+// de variabelen van de drivecode staan in buffer 1 ($0400): die heeft de DOS niet nodig zolang onze code
+// loopt, en ze hoeven niet te blijven staan tot de volgende keer. Zo blijft er in $0500-$06ff ruimte.
+.label d_tabel  = $0400                    // D_TABLEN bytes
+.label d_ier    = $0400 + D_TABLEN
+.label d_poging = $0400 + D_TABLEN + 1
 .const MERK2 = $55
 .function paar(p) {                        // twee bits -> $1800 (een 0-bit = lijn laag trekken)
         .var v = 0
@@ -235,6 +240,7 @@ welsnel:
         sta eerste
         lda #0
         sta overloop
+        sta slecht
 sector: lda #BUS_KLAAR
         ldx #6                             // ruim: motor, zoeken, leesfouten opnieuw proberen
         jsr wacht_bus
@@ -265,13 +271,24 @@ tbyte:  jsr ontvang
 wacht:  dex                                // bitpaar staan (dat kan op 'klaar' lijken): eerst 500 cycli
         bne wacht                          // wachten tot hij weer 'bezig' meldt
         lda naam + 1
-        beq terug                          // alleen de tabel: klaar (A = 0)
-        jmp sector
+        bne nogeen
+        jmp terug                          // alleen de tabel: klaar (A = 0)
+nogeen: jmp sector
 goed:   ldy #0
 blok:   jsr ontvang
         sta SEKTORBUF, y
         iny
         bne blok
+        jsr ontvang                        // de controlebyte: de EOR van de 256 bytes
+        sta somdrive
+        tya                                // A = Y = 0
+som:    eor SEKTORBUF, y
+        iny
+        bne som
+        cmp somdrive
+        beq somgoed
+        inc slecht                         // kapot overgekomen: straks met de KERNAL opnieuw
+somgoed:
         // bytes eerste..einde naar (zp_dst); einde = 255, of byte 1 in de laatste sector
         ldx eerste
         lda #2
@@ -310,6 +327,13 @@ volgende:
         beq laatste
         jmp sector
 laatste:
+        lda slecht                         // een sector kwam kapot over (de 1541 is klaar en geeft de bus
+        beq heel_goed                      // vrij): dit bestand met de KERNAL, en voortaan meteen de KERNAL
+        lda #1
+        sta geensnel
+        lda #2
+        bne terug
+heel_goed:
         lda overloop
         beq terug                          // A = 0: gelukt
         lda #1
@@ -329,6 +353,8 @@ onbekend:
 eerste:   .byte 0
 einde:    .byte 0
 overloop: .byte 0
+slecht:   .byte 0                          // sectoren waarvan de controlebyte niet klopte
+somdrive: .byte 0
 ddbewaar: .byte 0
 drive_bekend: .byte 0                      // 1 = onze drivecode staat nog in de 1541
 ts_tabel: .fill D_TABLEN, 0                // spoor, sector van L1..L8 en LUMEN HI ("9"); 0 = niet op de schijf
@@ -378,7 +404,7 @@ gezien: clc
 ontvang: {
         lda #ATN_AAN                       // 2
         sta $dd00                          // 4   wissel 1 (t = 0)
-        nop                                // 16
+        nop                                // 24
         nop
         nop
         nop
@@ -386,13 +412,17 @@ ontvang: {
         nop
         nop
         nop
-        lda $dd00                          // 4   t = 20
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 28
         and #$c0                           // 2   (bit 3 is hier de eigen ATN-uitgang)
         lsr                                // 2
         lsr                                // 2
         sta tmp2                           // 3
         lda #ATN_UIT                       // 2
-        sta $dd00                          // 4   wissel 2 (t = 35)
+        sta $dd00                          // 4   wissel 2 (t = 43)
         nop
         nop
         nop
@@ -401,13 +431,17 @@ ontvang: {
         nop
         nop
         nop
-        lda $dd00                          // 4   t = 55
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 71
         ora tmp2                           // 3
         lsr                                // 2
         lsr                                // 2
         sta tmp2                           // 3
         lda #ATN_AAN                       // 2
-        sta $dd00                          // 4   wissel 3 (t = 71)
+        sta $dd00                          // 4   wissel 3 (t = 87)
         nop
         nop
         nop
@@ -416,14 +450,18 @@ ontvang: {
         nop
         nop
         nop
-        lda $dd00                          // 4   t = 91
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 115
         and #$c0                           // 2
         ora tmp2                           // 3
         lsr                                // 2
         lsr                                // 2
         sta tmp2                           // 3
         lda #ATN_UIT                       // 2
-        sta $dd00                          // 4   wissel 4 (t = 109)
+        sta $dd00                          // 4   wissel 4 (t = 133)
         nop
         nop
         nop
@@ -432,7 +470,11 @@ ontvang: {
         nop
         nop
         nop
-        lda $dd00                          // 4   t = 129
+        nop
+        nop
+        nop
+        nop
+        lda $dd00                          // 4   t = 161
         ora tmp2                           // 3
         rts
 }
@@ -870,6 +912,15 @@ d_sector:
         jsr d_lees
         bcs d_fout
 d_heeft:
+        ldx #0                             // de controlebyte (EOR van de 256 bytes) alvast uitrekenen:
+        txa                                // die gaat direct achter de sector aan, zonder pauze
+d_eor:  eor $0300, x
+        inx
+        bne d_eor
+#if KAPOTTESOM
+        eor #1                             // test: elke sector lijkt kapot (de terugval op de KERNAL)
+#endif
+        pha
         lda #D_KLAAR
         sta $1800
         lda #0                             // status: een sector
@@ -879,6 +930,8 @@ d_data: lda $0300, x
         jsr d_stuur
         inx
         bne d_data
+        pla                                // en de controlebyte
+        jsr d_stuur
         jsr d_pauze                        // de C64 moet het laatste bitpaar nog kunnen lezen
         lda #D_BEZIG
         sta $1800
@@ -991,10 +1044,7 @@ d_spoor:  .byte 0                          //   het levelcijfer en spoor/sector 
 d_sec:    .byte 0                          //   (spoor 0 = onbekend: zoek in de directory)
 d_merk:   .byte MERK1, MERK2               // M-R kijkt hiernaar: staat de code er nog?
 d_hinaam: .byte $55, $4d, $45, $4e, $20, $48, $49, $a0   // "UMEN HI" en het eind van de naam
-d_upload:                                  // tot hier gaat het naar de 1541; de rest zijn variabelen
-d_tabel:  .fill D_TABLEN, 0
-d_ier:    .byte 0
-d_poging: .byte 0
+d_upload:                                  // tot hier gaat het naar de 1541
 d_eindcode:
 }
 .errorif d_spoor != d_cijfer + 1 || d_sec != d_cijfer + 2, "drive_param stuurt d_cijfer..d_sec in één keer"

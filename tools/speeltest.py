@@ -51,13 +51,12 @@ class Spel:
         if d64 is None:
             d64 = self.kopie = self.uit / f"lumen-{os.getpid()}.d64"
             shutil.copyfile(ROOT / "build" / "lumen.d64", d64)
-        drive = ["-drive8truedrive"] if os.environ.get("ECHTEDRIVE") else ["+drive8truedrive", "-trapdevice8"]
-        self.vice = subprocess.Popen(
+        drive = ["-drive8truedrive"] if os.environ.get("ECHTEDRIVE") else ["+drive8truedrive", c64run.trap_optie()]
+        self.vice = c64run.start_vice(
             [c64run.VICE, "-default", "+sound", "-logfile", str(ROOT / "vice.log"), "-remotemonitor",
              "-remotemonitoraddress", f"ip4://127.0.0.1:{port}"] + drive +
-            ["-autostart", str(d64)], stdout=log, stderr=log, start_new_session=True)
-        subprocess.Popen(["/bin/sh", "-c", f"sleep 300; kill -9 -{self.vice.pid} 2>/dev/null"],
-                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            ["-autostart", str(d64)], stdout=log, stderr=log)
+        c64run.waakhond(self.vice.pid, 300)
         time.sleep(6)
         self.mon = c64run.Monitor(port)
         self.n = 0
@@ -110,9 +109,10 @@ class Spel:
         except OSError:
             pass
         time.sleep(0.5)
+        c64run.stop_vice(self.vice, hard=True)
         try:
-            os.killpg(self.vice.pid, 9)
-        except OSError:
+            self.vice.wait(5)        # op Windows zit de diskette anders nog vast als we hem weggooien
+        except subprocess.TimeoutExpired:
             pass
         if self.kopie:
             self.kopie.unlink(missing_ok=True)
@@ -932,7 +932,7 @@ def prisma(spel):
 AANTAL = 8
 
 
-C1541 = Path(c64run.VICE).parent / "c1541"
+C1541 = Path(c64run.c1541_pad())
 
 
 def c1541(d64, *args):

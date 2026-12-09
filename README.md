@@ -2,10 +2,25 @@
 
 Een eigen snij-en-claimspel (Qix-genre) voor de Commodore 64, in 6502-assembly met Kick Assembler, PAL.
 
+![Het titelbeeld van LUMEN](docs/beelden/titel.png)
+
 Het veld is donker. Snij een lijn het donker in en kom terug op het licht: het stuk zonder de kern wordt
 licht en daar verschijnt een geschilderd beeld. Bij 75 % licht is het level gehaald. Onderweg: de kern,
 vonken, een jager over de rand, de lont als je stilstaat, en af en toe een prisma als power-up.
 Acht levels, elk met een eigen beeld; de topscore blijft op de diskette staan.
+
+<p>
+  <img src="docs/beelden/spel1.png" width="49%" alt="Level 1: de vuurtoren, 64 % licht">
+  <img src="docs/beelden/spel2.png" width="49%" alt="De canyon: een lijn snijdt het donker in, met de kern">
+</p>
+
+De acht levelbeelden, zoals de C64 ze laat zien als het hele veld licht is:
+
+![De acht levelbeelden](docs/beelden/levels.png)
+
+Alle beelden zijn voor dit spel gemaakt: eigen 3D-scènes, omgezet naar multicolor-bitmap zoals een
+C64-tekenaar werkt (kleurladders, vlakke banden, raster alleen op de overgangen). Zie
+[docs/LUMEN.md](docs/LUMEN.md#de-beelden).
 
 ## Spelen
 
@@ -13,7 +28,7 @@ Haal `lumen-<versie>.d64` bij de [laatste release](../../releases/latest) en sta
 C64 met 1541:
 
 ```bash
-x64sc -autostart lumen-v0.1.0.d64
+x64sc -autostart lumen-v0.2.0.d64
 ```
 
 Start de diskette, niet een losse `.prg`: het spel laadt zijn levelbeelden van de schijf en schrijft er de
@@ -49,7 +64,7 @@ GitHub Actions bouwt de diskette bij elke push naar `main` (artefact `lumen-d64`
 maakt een release met de diskette erbij; de tekst komt uit `docs/releases/<tag>.md`:
 
 ```bash
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
 ## Meer

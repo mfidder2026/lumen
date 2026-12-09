@@ -17,6 +17,62 @@ watchdog ends that group after --max seconds even if this script was killed.
 import argparse, os, re, signal, socket, subprocess, sys, time
 
 VICE = os.environ.get("VICE", "/Users/fremen/Development/Tools/vice-arm64-gtk3-3.10/bin/x64sc")
+WINDOWS = os.name == "nt"
+
+
+def c1541_pad():
+    """c1541 staat naast x64sc (op Windows als c1541.exe)."""
+    return os.path.join(os.path.dirname(VICE), "c1541.exe" if WINDOWS else "c1541")
+
+
+_opties = None
+
+
+def trap_optie():
+    """De optie voor de snelle virtuele drive 8: -trapdevice8 in VICE 3.10, -virtualdev8 in 3.9 en eerder."""
+    global _opties
+    if _opties is None:
+        _opties = subprocess.run([VICE, "-help"], capture_output=True, text=True, errors="replace").stdout
+    return "-trapdevice8" if "-trapdevice8" in _opties else "-virtualdev8"
+
+
+def start_vice(args, **kw):
+    """Start VICE los van dit script: op de Mac/Linux in een eigen sessie (bin/x64sc is daar een script dat de echte
+    emulator als kind start), op Windows in een eigen procesgroep (x64sc.exe is de emulator zelf)."""
+    if WINDOWS:
+        kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    return subprocess.Popen(args, **kw)
+
+
+def waakhond(pid, seconden):
+    """Een los proces dat VICE na `seconden` hard stopt, ook als dit script zelf gestopt is."""
+    if WINDOWS:
+        # alleen als het pid dan nog een x64sc.exe is: een pid kan intussen aan een ander proces gegeven zijn
+        naam = os.path.basename(VICE)
+        code = (f"import subprocess,time; time.sleep({seconden}); subprocess.run(['taskkill','/F','/T','/PID',"
+                f"'{pid}','/FI','IMAGENAME eq {naam}'], capture_output=True)")
+        subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         stdin=subprocess.DEVNULL,
+                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+    else:
+        subprocess.Popen(["/bin/sh", "-c", f"sleep {seconden}; kill -9 -{pid} 2>/dev/null"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def stop_vice(proc, hard=False):
+    """Stopt VICE en alles wat het startte. Geeft False als het al weg was. Alleen dit ene proces, nooit alle VICE's."""
+    if WINDOWS:
+        if proc.poll() is not None:
+            return False
+        subprocess.run(["taskkill", "/T"] + (["/F"] if hard else []) + ["/PID", str(proc.pid)], capture_output=True)
+        return True
+    try:
+        os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGTERM)
+        return True
+    except (ProcessLookupError, PermissionError):   # already gone (a zombie group answers EPERM)
+        return False
 
 
 def screen_text(dump):
@@ -201,19 +257,19 @@ def main():
     out = open(a.log, "w")
     # a session of its own: bin/x64sc is a script that starts the real emulator as a child, and killing only the
     # script left the emulator running
-    vice = subprocess.Popen([VICE, "-default", "+sound"] + ([] if a.nowarp else ["-warp"]) + ["-logfile", os.path.abspath(a.log), "-remotemonitor",
-                             "-remotemonitoraddress", f"ip4://127.0.0.1:{port}",
-                             "-autostart", os.path.abspath(a.program)], stdout=out, stderr=out, start_new_session=True)
+    vice = start_vice([VICE, "-default", "+sound"] + ([] if a.nowarp else ["-warp"]) + ["-logfile", os.path.abspath(a.log), "-remotemonitor",
+                       "-remotemonitoraddress", f"ip4://127.0.0.1:{port}",
+                       "-autostart", os.path.abspath(a.program)], stdout=out, stderr=out)
     group = vice.pid
     limit = a.max or int(60 + len(a.type) * (a.wait + 20))
     # the watchdog lives on when this script is killed (a time-out of run_command)
-    subprocess.Popen(["/bin/sh", "-c", f"sleep {limit}; kill -9 -{group} 2>/dev/null"], start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    waakhond(group, limit)
 
     def stop(*_):
         raise SystemExit(2)
     signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGHUP, stop)
+    if hasattr(signal, "SIGHUP"):          # niet op Windows
+        signal.signal(signal.SIGHUP, stop)
     failed = False
     mon = None
     try:
@@ -293,10 +349,8 @@ def close(vice, group, mon):
         vice.wait(3)
     except subprocess.TimeoutExpired:
         pass
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(group, sig)
-        except (ProcessLookupError, PermissionError):   # already gone (a zombie group answers EPERM)
+    for hard in (False, True):
+        if not stop_vice(vice, hard):
             return
         time.sleep(1)
 
